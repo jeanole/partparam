@@ -1,0 +1,4 @@
+// today | {"a": 0} | refuse "A"
+let top = 10
+field b: length = 10 in 0..top "B"
+field a: length = 1 in >0..<top "A"

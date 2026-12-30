@@ -1,0 +1,4 @@
+// today | {"b": 30} | refuse "Collar 30 mm does not fit into 25 mm."
+field b: length = 6 "Collar (mm)"
+let l = 25.0
+check 0 < b < l : "Collar {b:g} mm does not fit into {l:g} mm."

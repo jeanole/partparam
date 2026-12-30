@@ -1,0 +1,4 @@
+// today | {} | ok {"l": 100, "di": 17}
+field l: length = 100 "Length (mm)"
+let da = 22
+let di = da - 2*2.5

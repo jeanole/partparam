@@ -9,9 +9,17 @@ description = "Inputs, tables and rules of a parametric part, as text"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
+readme = "README.md"
+dependencies = []
+
+[project.scripts]
+partparam = "partparam_cli:main"
+
+[project.urls]
+Repository = "https://github.com/jeanole/partparam"
 
 [tool.setuptools]
-py-modules = ["partparam"]
+py-modules = ["partparam", "partparam_en", "partparam_cli"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

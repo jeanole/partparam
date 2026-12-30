@@ -1,0 +1,4 @@
+// today | {} | error 2
+let a = round(1e308)
+let a = a + a
+check false : "{a:g}"

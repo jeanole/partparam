@@ -1,0 +1,2 @@
+// today | {"dn": 32} | refuse "Nominal size"
+field dn: choice(15, 20, 25) = 20 "Nominal size"

@@ -1,0 +1,4 @@
+// today | {} | error 4
+rows m (A) = [1]
+let ok = m.A
+let a = m.__class__

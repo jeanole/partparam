@@ -1,0 +1,2 @@
+// today | {} | error 2
+let a = round(5, -99999999)

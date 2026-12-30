@@ -1,0 +1,4 @@
+// today | {} | ok {"before": 1, "a": 3}
+let a = 1
+let before = a
+let a = a + 2

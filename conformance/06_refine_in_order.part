@@ -1,8 +1,0 @@
-// today | {} | ok {"before": 1, "a": 3}
-part "refine_in_order" {
-  param {
-    let a = 1
-    let before = a
-    let a = a + 2
-  }
-}

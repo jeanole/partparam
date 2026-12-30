@@ -1,0 +1,6 @@
+// today | {"l": 0} | ok {"l": 0, "t": 12}
+field l: length? "Length (mm)"
+field t: length? "Depth (mm)"
+// first() skips only none: an entered 0 stands
+let l = first(l, 50)
+let t = first(t, none, 12)

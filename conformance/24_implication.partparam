@@ -1,0 +1,4 @@
+// today | {"tapered": "no"} | ok {"a": 1}
+field tapered: choice("yes", "no") = "yes"
+field a: length = 1
+check tapered == "no" or a > 5 : "A taper needs more than 5 mm."

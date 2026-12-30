@@ -1,47 +1,209 @@
-# partparam
+# PartParam
 
-Inputs, tables, formulas and rules of a parametric part as **text** instead
-of code. The result is a set of named values, plus warnings, or a refusal
-that says why.
+**The inputs, tables, formulas and rules of a parametric part, as text.** You
+give a few inputs, such as a nominal size. PartParam looks up the rest in a
+table, computes what follows and checks that it fits together. The result is a
+list of named values, or a refusal that says why.
 
-```
-rows sizes (DN, d, D, L) = [15, 21.6, 30, 25], [20, 27.2, 36, 30]
+| `dn = 20` | `dn = 25` | `dn = 32` |
+| --- | --- | --- |
+| ![Sleeve DN 20](docs/img/sleeve-20.png) | ![Sleeve DN 25](docs/img/sleeve-25.png) | ![Sleeve DN 32, with a wider collar](docs/img/sleeve-32.png) |
+
+One input changes, all numbers follow. They come from this one file
+([`examples/sleeve.partparam`](examples/sleeve.partparam)):
+
+```partparam
+// A sleeve with a collar. The sizes are invented for this example.
+rows sizes (DN, Series, Bore, Outer, L) =
+  [20, "light", 20, 28, 25],
+  [20, "heavy", 20, 34, 30],
+  [25, "light", 25, 32, 30],
+  [25, "heavy", 25, 40, 35],
+  [32, "heavy", 32, 50, 40]
+
 field dn: choice(sizes.DN) = 20 "Nominal size"
-field l: length? in >0..500 "Length (mm)"
-table row = sizes[DN: dn]
+field series: choice(sizes[DN: dn].Series) = "heavy" "Series"
+field l: length? in 10..200 "Length (mm)"
+field b: length = 6 in 2..20 "Collar thickness (mm)"
+
+table row = sizes[DN: dn, Series: series]
+let bore = row.Bore
+let outer = row.Outer
+let collar = outer + (8 if dn < 32 else 12)
 let l = first(l, row.L)
-let wall = (row.D - row.d) / 2
-check wall > 0 : "The bore of DN {dn} is too large."
-warn wall >= 4 : "The wall is only {wall:g} mm."
+
+check b < l / 2 : "A collar of {b:g} mm is too thick for a length of {l:g} mm."
+warn (outer - bore) / 2 >= 4 : "The wall of DN {dn} {series} is thinner than 4 mm."
 ```
+
+The part itself is an ordinary Partdown file beside it,
+[`examples/sleeve.part`](examples/sleeve.part). It takes the values as its
+parameters and knows nothing of PartParam.
+
+[Tour](docs/tour.md) · [Reference](docs/reference.md) ·
+[Card for agents](docs/cheatsheet.md) · [Specification](SPEC.md) ·
+[Open questions](docs/open-questions.md)
+
+## Why
+
+- **Real parts come in sizes, and sizes come from tables.** Somebody picks
+  "DN 25, light" and five dimensions follow. That usually lives in a spreadsheet
+  or in code written for one part.
+- **Text CAD does not cover it.** Partdown has typed parameters with a default,
+  a range and a label, computed values (`let`, `formula`) and checks of the
+  finished body (`check min_wall >= 2 mm`). As far as we found, it has no table
+  lookup, no choice that depends on another input, no text or optional inputs and
+  no conditions ([what we looked at](docs/reference.md#what-partdown-has-itself)).
+- **A wrong size is refused, not built.** A value that is not offered, or a rule
+  that fails, ends with a sentence the author of the part wrote.
+- **A text cannot run code.** Expressions are walked over a short list of allowed
+  operations, never passed to `eval`, and every text ends within fixed limits.
+
+## Try it
+
+```sh
+git clone https://github.com/jeanole/partparam
+cd partparam
+python3 -m venv .venv && . .venv/bin/activate
+pip install . partup
+partparam examples/sleeve.partparam --set dn=25
+```
+
+```text
+sizes   5 rows
+dn      25
+series  "heavy"
+l       35
+b       6
+row     DN 25, Series "heavy", Bore 25, Outer 40, L 35
+bore    25
+outer   40
+collar  48
+```
+
+It needs Python 3.11 or newer and nothing else; `partup` is only there to build
+the part. For that, `--for` picks the values the Partdown file declares as
+`param` and prints them as options:
+
+```sh
+partparam examples/sleeve.partparam --set dn=25 --for examples/sleeve.part
+```
+
+```text
+--set=bore=25
+--set=outer=40
+--set=collar=48
+--set=l=35
+--set=b=6
+```
+
+So this builds the size as a STEP file:
+
+```sh
+partup build examples/sleeve.part -o sleeve-25.step \
+  $(partparam examples/sleeve.partparam --set dn=25 --for examples/sleeve.part)
+```
+
+```text
+Wrote sleeve-25.step
+```
+
+Inputs that do not fit are refused, with exit code 1:
+
+```sh
+partparam examples/sleeve.partparam --set dn=32 --set series=light
+```
+
+```text
+Series: 'light' is not offered. Choose from heavy.
+```
+
+`--fields` lists the inputs with their choices and ranges, `--json` gives any of
+this as data. In Python:
 
 ```python
-import partparam
+from partparam_en import fields, resolve
 
-values, warnings = partparam.auswerten(text, {"dn": 15})
-fields = partparam.felder(text, eingaben={"dn": 15})   # what a form has to ask for
+with open("examples/sleeve.partparam", encoding="utf-8") as f:
+    text = f.read()
+
+values, warnings = resolve(text, {"dn": 25, "series": "light"})
+assert values["outer"] == 32
+assert warnings == ["The wall of DN 25 light is thinner than 4 mm."]
+
+series = fields(text, {"dn": 32})[1]        # what a form has to ask for
+assert series["options"] == ["heavy"]
 ```
 
-It is one of three layers, each knowing only the one before it:
+## What it can say
 
-1. **PartParam** – inputs become values (this repository)
-2. the shape, e.g. as Partdown
-3. **PartDim** – the dimensioned drawing of that shape
+| You want | You write | |
+| --- | --- | --- |
+| an input with a default and a range | `field b: length = 6 in 2..20 "Collar (mm)"` | [Fields](docs/reference.md#field) |
+| an input that may stay empty | `field l: length? "Length (mm)"` | [Optional](docs/reference.md#optional-fields) |
+| a choice from a table | `field dn: choice(sizes.DN) = 20` | [Choices](docs/reference.md#choices) |
+| a choice that depends on another | `field series: choice(sizes[DN: dn].Series)` | [Dependent](docs/reference.md#choices-that-depend-on-another-field) |
+| a table | `rows sizes (DN, Bore) = [20, 20], [25, 25]` | [Tables](docs/reference.md#rows) |
+| one row of it | `table row = sizes[DN: dn]` | [Lookup](docs/reference.md#table) |
+| a formula, a condition | `let c = outer + (8 if dn < 32 else 12)` | [Formulas](docs/reference.md#let) |
+| a rule that refuses | `check b < l / 2 : "Collar of {b:g} mm is too thick."` | [Rules](docs/reference.md#check-and-warn) |
+| a rule that only warns | `warn wall >= 4 : "Thin wall."` | [Rules](docs/reference.md#check-and-warn) |
 
-A choice may depend on an earlier field: `field pn: choice(f[DN: dn].PN) = 16`.
+New to it? The [tour](docs/tour.md) goes from one field to the sleeve above in
+six steps.
 
-Tables from outside come in through a function `tabelle(name)` that returns the
-rows as dicts; the package itself reads no file and no
-database and needs only the Python standard library. Expressions are walked
-over a whitelist, never passed to `eval`.
+## How it fits together
 
-The language is defined in `SPEC.md`; `conformance/` holds the cases an
-interpreter has to meet (`python conformance/run.py`). A full example is `examples/sleeve.partparam`. Early state: the language may
-still change, and messages and function names are German for now.
+| File | Says | Written in |
+| --- | --- | --- |
+| `sleeve.partparam` | which sizes there are and which numbers follow | **PartParam** |
+| `sleeve.part` | what the part is | Partdown |
 
-```bash
-python -m pytest
+The two meet only in names: `let bore = …` here, `param bore: length = …` there
+([in detail](docs/reference.md#into-partdown)). PartParam never asks what the
+values are for, so any program that takes numbers by name can use them.
+
+## Where it stands
+
+Early draft, version 0.1. The language may still change.
+
+- **Works:** everything in the table above. `conformance/` holds 30 cases an
+  interpreter has to meet.
+- **Specified, not built:** fields that appear only under a condition, labels for
+  options, text made from values, a stricter reader. [`SPEC.md`](SPEC.md) lists
+  them in section 9.
+- **What it does not do:** draw or build anything, read units (`6 mm`), loop,
+  or define functions.
+- **German inside:** the interpreter, `partparam.py`, has German names and
+  messages. `partparam_en.py` and the command put English ones over it. The
+  language itself is English.
+
+## Take part
+
+The most useful thing right now is a family of parts whose sizes or rules
+PartParam cannot describe: the table, the rule in words, and what is missing.
+Then the [open questions](docs/open-questions.md), where the language could still
+go either way.
+
+```sh
+pip install pytest
+python -m pytest              # every example in these pages is run, too
+python conformance/run.py
 ```
+
+If `partup` is on the path, the tests also check and build the Partdown files.
+
+## Related
+
+- [Partdown](https://pzfreo.github.io/partup/partdown-2/) is the text language for
+  solids by Anthropic, in which the example part is written (the link is
+  PartUp's guide to it).
+- [PartUp](https://github.com/pzfreo/partup) is an independent open-source program
+  that builds Partdown parts as STEP files.
+- [PartDim](https://github.com/jeanole/partdim) is a separate language for what
+  the drawing of a part shows; PartParam does not need it.
+
+PartParam is not affiliated with Partdown, PartUp or Anthropic.
 
 ## Licence
 

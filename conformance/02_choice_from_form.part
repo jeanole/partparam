@@ -1,9 +1,0 @@
-// today | {"dn": "25"} | ok {"dn": 25, "da": 33.7}
-part "choice_from_form" {
-  param {
-    rows pipe (DN, da) = [15, 21.3], [25, 33.7]
-    field dn: choice(pipe.DN) = 15 "Nominal size"
-    table z = pipe[DN: dn]
-    let da = z.da
-  }
-}

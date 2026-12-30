@@ -16,22 +16,22 @@ SLEEVE = (pathlib.Path(__file__).parent.parent / "examples"
 
 def test_values_of_the_example():
     werte, warnungen = auswerten(SLEEVE, {"dn": "25"})
-    assert (werte["l"], werte["wall"]) == (35, 5.0)
+    assert (werte["l"], werte["collar"]) == (35, 48)
     assert warnungen == []
-    werte, warnungen = auswerten(SLEEVE, {"dn": 15, "l": 40.0})
+    werte, warnungen = auswerten(SLEEVE, {"dn": 25, "series": "light", "l": 40.0})
     assert werte["l"] == 40
-    assert warnungen == ["The wall is only 4.2 mm."]
+    assert warnungen == ["The wall of DN 25 light is thinner than 4 mm."]
 
 
 def test_fields_without_a_result():
     f = {x["name"]: x for x in felder(SLEEVE)}
-    assert f["dn"]["wahl"] == [15, 20, 25] and f["dn"]["vorgabe"] == 20
+    assert f["dn"]["wahl"] == [20, 25, 32] and f["dn"]["vorgabe"] == 20
     assert f["l"]["leer"] and f["l"]["label"] == "Length (mm)"
 
 
 @pytest.mark.parametrize("eingaben, meldung", [
-    ({"b": 99.0}, "does not fit into L 30 mm"),
-    ({"dn": 32}, "steht nicht zur Wahl"),
+    ({"b": 15.0}, "too thick for a length of 30 mm"),
+    ({"dn": 40}, "steht nicht zur Wahl"),
     ({"b": "x"}, "passt nicht"),
     ({"zz": 1}, "Unbekannte Eingaben: zz"),
 ])
@@ -65,50 +65,50 @@ def test_a_table_from_outside():
         text = f"field a: choice({t}.A) = 2\ntable z = {t}[A: a]\nlet b = z.B"
         assert auswerten(text, {}, tabelle)[0]["b"] == "y"
         assert felder(text, tabelle)[0]["wahl"] == [1, 2]
-    # eine leere Tabelle gibt nichts her, bricht aber nicht
+    # an empty table gives nothing, but does not break
     assert auswerten("table z = T[A: 1]\nlet b = z.B", {},
                      lambda _: [])[0]["b"] is None
     with pytest.raises(TextFehler, match="Zeile 1: .*U"):
         auswerten("let b = U.A", {}, tabelle)
 
 
-FLANSCH = """rows f (DN, PN, K) = [50, 16, 125], [50, 40, 126], [80, 25, 160]
+FLANGE = """rows f (DN, PN, K) = [50, 16, 110], [50, 40, 111], [80, 25, 150]
 field dn: choice(f.DN) = 50 "DN"
 field pn: choice(f[DN: dn].PN) = 16 "PN"
 table z = f[DN: dn, PN: pn]
 let k = z.K
-field l: length = k in >0..2*k "Länge in mm"
+field l: length = k in >0..2*k "Length"
 field w: angle? in ..90"""
 
 
 @pytest.mark.parametrize("eingaben, k", [
-    ({}, 125), ({"pn": "40"}, 126), ({"dn": 80, "pn": 25, "l": 320}, 160),
+    ({}, 110), ({"pn": "40"}, 111), ({"dn": 80, "pn": 25, "l": 300}, 150),
     ({"dn": 80}, "PN: „16“ steht nicht zur Wahl. Es gibt 25."),
-    ({"l": 0}, "Länge in mm: 0 geht nicht, erlaubt ist über 0 und "
-               "höchstens 250."),
-    ({"l": 250.1}, "250.1 geht nicht"), ({"w": 91}, "höchstens 90"),
-    ({"w": 90}, 125),
+    ({"l": 0}, "Length: 0 geht nicht, erlaubt ist über 0 und "
+               "höchstens 220."),
+    ({"l": 220.1}, "220.1 geht nicht"), ({"w": 91}, "höchstens 90"),
+    ({"w": 90}, 110),
 ])
 def test_ranges_and_dependent_choices(eingaben, k):
     if isinstance(k, int):
-        assert auswerten(FLANSCH, eingaben)[0]["k"] == k
+        assert auswerten(FLANGE, eingaben)[0]["k"] == k
     else:
         with pytest.raises(TeilFehler, match=re.escape(k)):
-            auswerten(FLANSCH, eingaben)
+            auswerten(FLANGE, eingaben)
 
 
 def test_fields_follow_the_inputs():
     def wahl(**e):
         return [f.get("wahl") or f.get("bereich")
-                for f in felder(FLANSCH, eingaben=e)]
+                for f in felder(FLANGE, eingaben=e)]
 
     assert wahl()[:3] == [[50, 80], [16, 40], {
-        "min": 0, "max": 250, "ohne_min": True, "ohne_max": False}]
+        "min": 0, "max": 220, "ohne_min": True, "ohne_max": False}]
     assert wahl(dn=80)[1] == [25]
-    assert wahl(dn=80, pn=25)[2]["max"] == 320
-    # was nicht zu rechnen ist, ist leer -- das Feld selbst bleibt
+    assert wahl(dn=80, pn=25)[2]["max"] == 300
+    # what cannot be computed is empty; the field itself stays
     assert wahl(dn=99)[:3] == [[50, 80], None, None]
-    pflicht = FLANSCH.replace(" = 50 ", " ")
+    pflicht = FLANGE.replace(" = 50 ", " ")
     assert [f["name"] for f in felder(pflicht)] == ["dn", "pn", "l", "w"]
 
 
@@ -120,7 +120,7 @@ def test_fields_follow_the_inputs():
     ("field q: length in w..3", None), ("let a = [f.DN, f[DN: 50].K]", None),
 ])
 def test_the_text_itself(zeile, meldung):
-    text = FLANSCH + "\n" + zeile
+    text = FLANGE + "\n" + zeile
     if meldung is None:
         felder(text), auswerten(text, {"q": 1} if " q:" in zeile else {})
         return
@@ -150,8 +150,8 @@ def test_only_the_standard_library():
         "__future__", "ast", "math", "operator", "re"}
 
 
-def test_a_whole_part_text():
-    text = 'part "P" {\n  param {\n    let a = 2\n  }\n  dim {\n    x\n  }\n}'
+def test_a_block_of_a_larger_text():
+    text = 'part "P" {\n  param {\n    let a = 2\n  }\n  other {\n    x\n  }\n}'
     assert auswerten(text)[0] == {"a": 2}
     with pytest.raises(TextFehler, match="Klammer"):
         auswerten(text[:-1])
@@ -159,15 +159,15 @@ def test_a_whole_part_text():
         auswerten(text.replace("2", "b"))
 
 
-GROSS = "rows m (A) = " + ",".join(["[1]"] * 4500)
+LARGE = "rows m (A) = " + ",".join(["[1]"] * 4500)
 
 
 @pytest.mark.parametrize("text", [
     "let a = round(5, -99999999)", "let a = round(1e308)",
     "let a = 9" + "\nlet a = a + a" * 390,
-    GROSS + "\nlet b = [" + ",".join(["m.A"] * 4900) + "]",
-    GROSS + "\nlet b = " + " == ".join(["m.A"] * 4900),
-    GROSS + "\nfield b: choice(" + ",".join(["m.A"] * 4900) + ") = 1",
+    LARGE + "\nlet b = [" + ",".join(["m.A"] * 4900) + "]",
+    LARGE + "\nlet b = " + " == ".join(["m.A"] * 4900),
+    LARGE + "\nfield b: choice(" + ",".join(["m.A"] * 4900) + ") = 1",
     "let a = \"" + "x" * 4000 + "\"\ncheck false : \"" + "{a}" * 6000 + "\"",
     "let a = " + "-" * 15000 + "1", "let a = " + "9" * 5000,
 ])

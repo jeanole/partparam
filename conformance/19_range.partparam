@@ -1,0 +1,2 @@
+// today | {"l": 2500} | refuse "Length (mm)"
+field l: length = 100 in 1..2000 "Length (mm)"

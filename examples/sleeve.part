@@ -1,0 +1,16 @@
+partdown 2
+part "Sleeve" {
+  param bore: length = 20 in 5..200 "Bore"
+  param outer: length = 34 in 8..250 "Outer diameter"
+  param collar: length = 42 in 10..300 "Collar diameter"
+  param l: length = 30 in 10..200 "Length"
+  param b: length = 6 in 2..20 "Collar thickness"
+
+  sketch plan on xy { ring = circle(d: outer) - circle(d: bore) }
+  sleeve = extrude(plan, l)
+  sketch foot on xy { ring = circle(d: collar) - circle(d: bore) }
+  rim = extrude(foot, b)
+
+  check size.z <= 200 mm
+  check min_wall >= 2 mm
+}

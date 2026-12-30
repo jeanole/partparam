@@ -1,0 +1,6 @@
+// today | {} | ok {"b": null, "found": false, "c": 7}
+rows m (A, B) = [1, 10]
+table z = m[A: 2]
+let b = z.B
+let found = z != none
+let c = first(z.B, 7)

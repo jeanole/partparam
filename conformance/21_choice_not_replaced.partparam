@@ -1,0 +1,5 @@
+// today | {"dn": 80, "pn": 40} | refuse "PN"
+// 40 was offered for 50, not for 80: refused, never replaced
+rows f (DN, PN) = [50, 16], [50, 40], [80, 16]
+field dn: choice(f.DN) = 50 "DN"
+field pn: choice(f[DN: dn].PN) = 16 "PN"

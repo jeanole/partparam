@@ -1,0 +1,7 @@
+// today | {} | error 7
+let a = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+let a = a+a+a+a+a+a+a+a+a+a
+let a = a+a+a+a+a+a+a+a+a+a
+let n = 1
+let big = 1
+let a = a+a+a+a+a+a+a+a+a+a

@@ -1,0 +1,5 @@
+// today | {"wall": 1} | ok {"half": 0.5} warn "Wall is only 1.0 mm (limit 2 mm)."
+field wall: length = 3 "Wall (mm)"
+let limit = 2
+warn wall >= limit : "Wall is only {wall:.1f} mm (limit {limit:g} mm)."
+let half = wall / 2

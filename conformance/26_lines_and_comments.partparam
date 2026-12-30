@@ -1,0 +1,5 @@
+// today | {} | ok {"a": "x // y", "b": 3}
+let a =   // the value follows
+  "x // y"
+let b = max(1, // one
+            3)

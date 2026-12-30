@@ -1,0 +1,6 @@
+// today | {} | ok {"a": false, "b": true, "c": false, "d": true, "e": true}
+let a = 1 == "1"
+let b = 1 == 1.0
+let c = 0 == none
+let d = none == none
+let e = 1 < 2 < 3 and 2 in [1, 2]

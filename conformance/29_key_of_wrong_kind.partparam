@@ -1,0 +1,3 @@
+// today | {} | error 3
+rows t (A, B) = [1, 2]
+table z = t[A: "1"]

@@ -1,0 +1,6 @@
+// today | {} | ok {"b": "x", "n": 2}
+rows t (A, B) = [1, "y"], [none, "x"], [none, "z"]
+table z = t[A: none]
+let b = z.B
+let all = t[A: none].B
+let n = 2 if all == ["x", "z"] else 0

@@ -1,0 +1,4 @@
+// today | {"a": 1e6} | ok {"a": 1000000, "b": -5}
+let nothing = none
+field a: length = 1 in 0.. "A"
+field b: length = -5 in nothing..0 "B"

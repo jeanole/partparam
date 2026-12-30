@@ -1,0 +1,5 @@
+// today | {"dn": "25"} | ok {"dn": 25, "da": 34}
+rows pipe (DN, da) = [15, 22], [25, 34]
+field dn: choice(pipe.DN) = 15 "Nominal size"
+table z = pipe[DN: dn]
+let da = z.da
