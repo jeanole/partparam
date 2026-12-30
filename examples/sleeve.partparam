@@ -1,0 +1,15 @@
+// a sleeve with a collar, one row per size
+rows sizes (DN, d, D, collar, L) =
+  [15, 21.6, 30, 38, 25],
+  [20, 27.2, 36, 45, 30],
+  [25, 34.0, 44, 54, 35]
+
+field dn: choice(sizes.DN) = 20 "Nominal size"
+field l: length? "Length (mm)"
+field b: length = 6 "Collar thickness (mm)"
+
+table row = sizes[DN: dn]
+let l = first(l, row.L)
+let wall = (row.D - row.d) / 2
+check 0 < b < l : "A collar of {b:g} mm does not fit into L {l:g} mm."
+warn wall >= 4.5 : "The wall is only {wall:g} mm."
