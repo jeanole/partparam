@@ -1,0 +1,8 @@
+// today | {} | error 4
+part "huge_integer" {
+  param {
+    let a = round(1e308)
+    let a = a + a
+    check false : "{a:g}"
+  }
+}

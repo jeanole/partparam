@@ -1,0 +1,6 @@
+// today | {"n": 2.5} | refuse "Holes"
+part "count_is_whole" {
+  param {
+    field n: count = 2 "Holes"
+  }
+}

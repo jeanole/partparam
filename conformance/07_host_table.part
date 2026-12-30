@@ -1,0 +1,9 @@
+// today | {"size": "G 1/2"} | ok {"d": 20.955}
+part "host_table" {
+  param {
+    // threads is supplied by the host (tables.json)
+    field size: choice("none", threads.Size) = "none" "Thread"
+    table z = threads[Size: size]
+    let d = z.d
+  }
+}

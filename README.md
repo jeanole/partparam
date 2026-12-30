@@ -33,7 +33,8 @@ Tables from outside come in through a function
 database and needs only the Python standard library. Expressions are walked
 over a whitelist, never passed to `eval`.
 
-A full example is `examples/sleeve.partparam`. Early state: the language may
+The language is defined in `SPEC.md`; `conformance/` holds the cases an
+interpreter has to meet (`python conformance/run.py`). A full example is `examples/sleeve.partparam`. Early state: the language may
 still change, and messages and function names are German for now.
 
 ```bash

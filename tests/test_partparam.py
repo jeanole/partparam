@@ -1,6 +1,9 @@
 import pathlib
 import random
 import re
+import subprocess
+import sys
+import time
 
 import pytest
 
@@ -87,3 +90,53 @@ def test_only_the_standard_library():
     quelle = pathlib.Path(partparam.__file__).read_text(encoding="utf-8")
     assert set(re.findall(r"^(?:import|from) (\w+)", quelle, re.M)) == {
         "__future__", "ast", "math", "operator", "re"}
+
+
+def test_a_whole_part_text():
+    text = 'part "P" {\n  param {\n    let a = 2\n  }\n  dim {\n    x\n  }\n}'
+    assert auswerten(text)[0] == {"a": 2}
+    with pytest.raises(TextFehler, match="Klammer"):
+        auswerten(text[:-1])
+    with pytest.raises(TextFehler, match="Zeile 3: "):
+        auswerten(text.replace("2", "b"))
+
+
+GROSS = "rows m (A) = " + ",".join(["[1]"] * 4500)
+
+
+@pytest.mark.parametrize("text", [
+    "let a = round(5, -99999999)", "let a = round(1e308)",
+    "let a = 9" + "\nlet a = a + a" * 390,
+    GROSS + "\nlet b = [" + ",".join(["m.A"] * 4900) + "]",
+    GROSS + "\nlet b = " + " == ".join(["m.A"] * 4900),
+    GROSS + "\nfield b: choice(" + ",".join(["m.A"] * 4900) + ") = 1",
+    "let a = \"" + "x" * 4000 + "\"\ncheck false : \"" + "{a}" * 6000 + "\"",
+    "let a = " + "-" * 15000 + "1", "let a = " + "9" * 5000,
+])
+def test_no_text_keeps_the_machine_busy(text):
+    ab = time.monotonic()
+    with pytest.raises(TextFehler):
+        auswerten(text)
+    assert time.monotonic() - ab < 2
+
+
+@pytest.mark.parametrize("art, wert, geht", [
+    ("length", 10 ** 400, False), ("length", float("nan"), False),
+    ("length", True, False), ("length", 2.5, True), ("count", 2.5, False),
+    ("count", 2.0, True), ("text", [1], False), ("text", "x", True),
+    ("choice(25.0, 32)", "25", True), ("choice(25.0, 32)", "x", False),
+])
+def test_what_a_field_takes(art, wert, geht):
+    text = f"field a: {art}"
+    if geht:
+        auswerten(text, {"a": wert})
+    else:
+        with pytest.raises(TeilFehler):
+            auswerten(text, {"a": wert})
+
+
+def test_conformance():
+    ordner = pathlib.Path(partparam.__file__).parent / "conformance"
+    r = subprocess.run([sys.executable, ordner / "run.py"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr

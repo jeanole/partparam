@@ -19,8 +19,11 @@ import re
 
 MAX_ZEILEN = 400
 MAX_ZEICHEN = 20000         # je Anweisung
+MAX_LISTE = 20_000          # Einträge samt Unterlisten, Zeichen
 MAX_LAENGE = 5000           # eines Textes, einer Liste
 MAX_WAHL = 500
+MAX_ZAHL = 1e15
+MAX_SCHRITTE = 100_000      # je Ausdruck: Knoten und bewegte Werte
 MAX_MASS = 100_000.0        # mm
 
 # als ``wert`` an ``tabelle(name, spalte, wert)``: die ganze Spalte
@@ -63,7 +66,31 @@ def _liste(werte) -> list:
     if any(isinstance(y, list) for x in werte if isinstance(x, list)
            for y in x):
         raise TextFehler("eine Liste ist zu tief verschachtelt")
+    if _groesse(werte) > MAX_LISTE:
+        raise ValueError("zu lang")
     return werte
+
+
+def _groesse(x) -> int:
+    """Wie viel an einem Wert hängt: Zeichen, Einträge samt denen einer
+    Liste darin."""
+    if isinstance(x, str):
+        return len(x)
+    if isinstance(x, list):
+        return len(x) + sum(len(y) for y in x if isinstance(y, (list, str)))
+    return 0
+
+
+def _runden(x, stellen=0):
+    if stellen != int(stellen) or abs(stellen) > 12:
+        raise ValueError("höchstens 12 Stellen")
+    # ohne Stellen eine ganze Zahl, wie sie im Text steht
+    return round(x, int(stellen)) if stellen else round(x)
+
+
+def _endlich(x) -> bool:
+    """Eine Zahl, mit der sich rechnen lässt (auch ``nan`` ist keine)."""
+    return abs(x) <= MAX_ZAHL
 
 
 _RECHNEN = {ast.Add: _plus, ast.Sub: operator.sub, ast.Mult: _mal,
@@ -80,7 +107,7 @@ FUNKTIONEN = {
     "cos": lambda w: math.cos(math.radians(w)),
     "tan": lambda w: math.tan(math.radians(w)),
     "atan": lambda x: math.degrees(math.atan(x)),
-    "sqrt": math.sqrt, "abs": abs, "min": min, "max": max, "round": round,
+    "sqrt": math.sqrt, "abs": abs, "min": min, "max": max, "round": _runden,
     "first": lambda *a: next((x for x in a if x is not None), None),
 }
 
@@ -88,7 +115,19 @@ FUNKTIONEN = {
 def rechne(ausdruck: str, werte: dict):
     """Der Wert von ``ausdruck`` mit den Namen aus ``werte``."""
 
+    schritte = 0
+
     def r(n):
+        nonlocal schritte
+        x = _r(n)
+        schritte += 1 + _groesse(x)
+        if schritte > MAX_SCHRITTE:
+            raise TextFehler("der Ausdruck rechnet zu lange")
+        if isinstance(x, (int, float)) and not _endlich(x):
+            raise TextFehler("das ist keine endliche Zahl bis 1e15")
+        return x
+
+    def _r(n):
         k = type(n)
         if k is ast.Constant and isinstance(n.value, (int, float, str)):
             return n.value
@@ -156,8 +195,6 @@ def rechne(ausdruck: str, werte: dict):
     except (TypeError, ValueError, ArithmeticError, KeyError) as e:
         raise TextFehler(f"„{ausdruck.strip()}“ lässt sich nicht "
                          f"rechnen ({e})") from None
-    if isinstance(wert, float) and not math.isfinite(wert):
-        raise TextFehler(f"„{ausdruck.strip()}“ ist keine endliche Zahl")
     return wert
 
 
@@ -174,7 +211,14 @@ def einsetzen(text: str, werte: dict) -> str:
         except (TypeError, ValueError):
             raise TextFehler(f"„{m[0]}“ passt nicht zum Wert") from None
 
-    return re.sub(r"\{(\w+)(?::(\.?\d?[gf]))?\}", wert, text)
+    platz = r"\{(\w+)(?::(\.?\d?[gf]))?\}"
+    if m := re.search(r"\{[^}]*\}?|\}", re.sub(platz, "", text)):
+        raise TextFehler(f"„{m[0]}“ ist kein Platzhalter: {{name}}, "
+                         "{name:g} oder {name:.1f}")
+    out = re.sub(platz, wert, text)
+    if len(out) > MAX_LAENGE:
+        raise TextFehler("die Meldung ist zu lang")
+    return out
 
 
 # --------------------------------------------------------------- Zeilen
@@ -231,7 +275,7 @@ def punkt(p) -> tuple:
     return zahl(p[0], "r"), zahl(p[1], "z")
 
 
-NAME = r"[A-Za-z_]\w*"
+NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 MUSTER = {
     "field": (rf"({NAME}): (\w+)(?:\((.+?)\))?(\?)?(?: = (.+?))?"
               r'(?: "([^"]*)")?'),
@@ -269,6 +313,8 @@ def _auswahl(wahl: str, werte: dict, tabelle) -> list:
         else:
             w = rechne(teil.strip(), werte)
         out += w if isinstance(w, list) else [w]
+        if len(out) > MAX_WAHL:
+            break
     if not out or len(out) > MAX_WAHL or not all(
             isinstance(x, (int, float, str)) for x in out):
         raise TextFehler(f"eine Auswahl braucht 1 bis {MAX_WAHL} Werte")
@@ -299,14 +345,27 @@ def _wert(f: dict, eingaben: dict):
     if f["art"] == "choice":
         # aus dem Formular kommt Text, aus der Tabelle eine Zahl
         for x in f["wahl"]:
-            if x == wert or str(x) == str(wert):
+            if x == wert or str(x) == str(wert) or _gleiche_zahl(x, wert):
                 return x
         raise TeilFehler(f"{f['label']}: „{wert}“ steht nicht zur Wahl.")
-    zahl = isinstance(wert, (int, float)) \
-        and not isinstance(wert, bool) and math.isfinite(wert)
-    if zahl == (f["art"] == "text"):
-        raise TeilFehler(f"{f['label']}: {wert!r} passt nicht.")
+    if f["art"] == "text":
+        passt = isinstance(wert, str)
+    else:
+        passt = isinstance(wert, (int, float)) \
+            and not isinstance(wert, bool) and _endlich(wert) \
+            and (f["art"] != "count" or wert == int(wert))
+    if not passt:
+        raise TeilFehler(f"{f['label']}: {str(wert)[:40]!r} passt nicht.")
     return wert
+
+
+def _gleiche_zahl(x, text) -> bool:
+    """``"25"`` aus dem Formular ist die 25.0 der Tabelle."""
+    try:
+        return isinstance(x, (int, float)) and isinstance(text, str) \
+            and x == float(text)
+    except ValueError:
+        return False
 
 
 def anweisung(wort: str, rest: str, werte: dict, eingaben: dict, tabelle,
@@ -373,10 +432,32 @@ def zeilen(quelle: str):
         raise TextFehler(f"Zeile {ab}: die Anweisung hört nicht auf")
 
 
+_KOPF = re.compile(r'part "[^"]+" \{')
+
+
 def anweisungen(quelle: str):
-    """``(Zeilennummer, Wort, Rest)`` eines Textes, der nur aus Anweisungen
-    dieser Schicht besteht."""
-    for nr, zeile in zeilen(quelle):
+    """``(Zeilennummer, Wort, Rest)``: die Anweisungen allein, oder die des
+    Blocks ``param { … }`` einer ganzen Teilbeschreibung ``part "…" { … }``
+    (die Blöcke der anderen Schichten bleiben ungelesen)."""
+    alle = list(zeilen(quelle))
+    if alle and _KOPF.fullmatch(alle[0][1]):
+        block, eigene, zu = None, [], False
+        for nr, zeile in alle[1:]:
+            if zu:
+                raise TextFehler(f"Zeile {nr}: nach dem Ende des Teils")
+            if zeile == "}":
+                zu, block = block is None, None
+            elif block is None:
+                if not (m := re.fullmatch(rf"({NAME}) \{{", zeile)):
+                    raise TextFehler(f"Zeile {nr}: hier steht ein Block, "
+                                     "„param {“")
+                block = m[1]
+            elif block == "param":
+                eigene.append((nr, zeile))
+        if not zu:
+            raise TextFehler("Dem Teil fehlt eine schließende Klammer.")
+        alle = eigene
+    for nr, zeile in alle:
         wort, _, rest = zeile.partition(" ")
         if wort not in MUSTER:
             raise TextFehler(f"Zeile {nr}: „{wort}“ ist keine Anweisung")

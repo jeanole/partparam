@@ -1,0 +1,6 @@
+// today | {} | error 4
+part "round_digits" {
+  param {
+    let a = round(5, -99999999)
+  }
+}

@@ -1,0 +1,6 @@
+// today | {"dn": 32} | refuse "Nominal size"
+part "not_offered" {
+  param {
+    field dn: choice(15, 20, 25) = 20 "Nominal size"
+  }
+}

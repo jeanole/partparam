@@ -1,0 +1,8 @@
+// today | {} | ok {"l": 100, "di": 16.1}
+part "defaults" {
+  param {
+    field l: length = 100 "Length (mm)"
+    let da = 21.3
+    let di = da - 2*2.6
+  }
+}

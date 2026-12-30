@@ -1,0 +1,7 @@
+// today | {} | error 4
+part "unknown_name" {
+  param {
+    let a = b + 1
+    let b = 1
+  }
+}

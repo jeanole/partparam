@@ -1,0 +1,8 @@
+// today | {} | error 6
+part "no_attribute_escape" {
+  param {
+    rows m (A) = [1]
+    let ok = m.A
+    let a = m.__class__
+  }
+}
