@@ -26,16 +26,10 @@ def one(path):
 
     tables = json.loads((HERE / "tables.json").read_text())
 
-    def table(name, column, value):
-        rows = tables[name]
-        if value is t.SPALTE:
-            return [r[column] for r in rows]
-        return next((r for r in rows if r[column] == value), None)
-
     text = path.read_text()
     inputs = json.loads(text.splitlines()[0].split(" | ")[1])
     try:
-        values, warnings = t.auswerten(text, inputs, table)
+        values, warnings = t.auswerten(text, inputs, tables.__getitem__)
         out = {"ok": values, "warn": warnings}
     except t.TextFehler as e:
         m = re.match(r"Zeile (\d+): ", str(e))

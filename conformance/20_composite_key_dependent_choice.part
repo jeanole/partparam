@@ -1,4 +1,4 @@
-// proposed | {"dn": 50, "pn": 40} | ok {"k": 125}
+// today | {"dn": 50, "pn": 40} | ok {"k": 125}
 part "composite_key_dependent_choice" {
   param {
     rows f (DN, PN, K) = [50, 16, 125], [50, 40, 125], [80, 16, 160]

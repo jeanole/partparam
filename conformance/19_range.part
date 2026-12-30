@@ -1,4 +1,4 @@
-// proposed | {"l": 2500} | refuse "Length (mm)"
+// today | {"l": 2500} | refuse "Length (mm)"
 part "range" {
   param {
     field l: length = 100 in 1..2000 "Length (mm)"

@@ -8,7 +8,7 @@ import time
 import pytest
 
 import partparam
-from partparam import SPALTE, TeilFehler, TextFehler, auswerten, felder
+from partparam import TeilFehler, TextFehler, auswerten, felder
 
 SLEEVE = (pathlib.Path(__file__).parent.parent / "examples"
           / "sleeve.partparam").read_text(encoding="utf-8")
@@ -59,15 +59,73 @@ def test_errors_name_their_line(zeile, meldung):
 
 
 def test_a_table_from_outside():
-    def tabelle(name, spalte, wert):
-        zeilen = [{"A": 1, "B": "x"}, {"A": 2, "B": "y"}]
-        if wert is SPALTE:
-            return [z[spalte] for z in zeilen]
-        return next((z for z in zeilen if z[spalte] == wert), None)
+    zeilen = [{"A": 1, "B": "x"}, {"A": 2, "B": "y"}]
+    tabelle = {"T": zeilen, "x.T": zeilen}.__getitem__
+    for t in ("T", "x.T"):
+        text = f"field a: choice({t}.A) = 2\ntable z = {t}[A: a]\nlet b = z.B"
+        assert auswerten(text, {}, tabelle)[0]["b"] == "y"
+        assert felder(text, tabelle)[0]["wahl"] == [1, 2]
+    # eine leere Tabelle gibt nichts her, bricht aber nicht
+    assert auswerten("table z = T[A: 1]\nlet b = z.B", {},
+                     lambda _: [])[0]["b"] is None
+    with pytest.raises(TextFehler, match="Zeile 1: .*U"):
+        auswerten("let b = U.A", {}, tabelle)
 
-    text = "field a: choice(T.A) = 2\ntable z = T[A: a]\nlet b = z.B"
-    assert auswerten(text, {}, tabelle)[0]["b"] == "y"
-    assert felder(text, tabelle)[0]["wahl"] == [1, 2]
+
+FLANSCH = """rows f (DN, PN, K) = [50, 16, 125], [50, 40, 126], [80, 25, 160]
+field dn: choice(f.DN) = 50 "DN"
+field pn: choice(f[DN: dn].PN) = 16 "PN"
+table z = f[DN: dn, PN: pn]
+let k = z.K
+field l: length = k in >0..2*k "Länge in mm"
+field w: angle? in ..90"""
+
+
+@pytest.mark.parametrize("eingaben, k", [
+    ({}, 125), ({"pn": "40"}, 126), ({"dn": 80, "pn": 25, "l": 320}, 160),
+    ({"dn": 80}, "PN: „16“ steht nicht zur Wahl. Es gibt 25."),
+    ({"l": 0}, "Länge in mm: 0 geht nicht, erlaubt ist über 0 und "
+               "höchstens 250."),
+    ({"l": 250.1}, "250.1 geht nicht"), ({"w": 91}, "höchstens 90"),
+    ({"w": 90}, 125),
+])
+def test_ranges_and_dependent_choices(eingaben, k):
+    if isinstance(k, int):
+        assert auswerten(FLANSCH, eingaben)[0]["k"] == k
+    else:
+        with pytest.raises(TeilFehler, match=re.escape(k)):
+            auswerten(FLANSCH, eingaben)
+
+
+def test_fields_follow_the_inputs():
+    def wahl(**e):
+        return [f.get("wahl") or f.get("bereich")
+                for f in felder(FLANSCH, eingaben=e)]
+
+    assert wahl()[:3] == [[50, 80], [16, 40], {
+        "min": 0, "max": 250, "ohne_min": True, "ohne_max": False}]
+    assert wahl(dn=80)[1] == [25]
+    assert wahl(dn=80, pn=25)[2]["max"] == 320
+    # was nicht zu rechnen ist, ist leer -- das Feld selbst bleibt
+    assert wahl(dn=99)[:3] == [[50, 80], None, None]
+    pflicht = FLANSCH.replace(" = 50 ", " ")
+    assert [f["name"] for f in felder(pflicht)] == ["dn", "pn", "l", "w"]
+
+
+@pytest.mark.parametrize("zeile, meldung", [
+    ("field q: text in 1..2", "Bereich"), ("field q: length in ..", "Bereich"),
+    ('field q: length in "a"..3', "zu lesen"), ("let a = f[1:2]", "sucht"),
+    ("let a = f[DN: 50, DN: 50]", "sucht"), ("let a = f[0]", "sucht"),
+    ('let a = f[DN: "50"]', "nicht suchen"), ("let a = f[X: 1]", "Spalte"),
+    ("field q: length in w..3", None), ("let a = [f.DN, f[DN: 50].K]", None),
+])
+def test_the_text_itself(zeile, meldung):
+    text = FLANSCH + "\n" + zeile
+    if meldung is None:
+        felder(text), auswerten(text, {"q": 1} if " q:" in zeile else {})
+        return
+    with pytest.raises(TextFehler, match=f"Zeile 8: .*{meldung}"):
+        auswerten(text)
 
 
 def test_a_mangled_text_never_crashes():

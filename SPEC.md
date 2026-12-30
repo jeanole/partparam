@@ -28,24 +28,24 @@ choice. Only finite numbers cross into Partdown, never text or `none`.
 
 ```
 resolve(text, inputs, table) -> values, warnings   | Refusal | TextError
-fields(text, table)          -> the input fields   | TextError
+fields(text, table, inputs)  -> the input fields   | TextError
 ```
 
 - `inputs`: map from field name to value. An absent key and a null both mean "not given". The host
   turns form text into numbers and drops empty strings; only a `choice` accepts the text form of its
   value. An input no field names is a TextError.
-- `table(name, column, value)`: supplied by the host. Returns the first row whose `column` equals
-  `value` as a map from column name to number, text, boolean or none; `none` where there is no such
-  row; for the special value COLUMN the distinct values of that column in table order. An unknown
-  table or column is a TextError. `value` may be a list; what it then means is the host's matter.
-  The function must be pure during one resolve.
+- `table(name)`: supplied by the host. Returns the rows of that table in order, each a map with the
+  same columns to number, text, boolean or none. An unknown table is a TextError. The function must
+  be pure during one resolve. Selecting is the interpreter's work, so own and external tables behave
+  alike.
 - `values`: every name with its last value. `warnings`: messages in text order.
 - **Refusal**: the text is sound, these inputs do not fit (required field empty, value not offered,
   `check` failed). **TextError**: the text is wrong; it names the line. The first of either ends the
   run; there is no partial result.
-- `fields` gives, in text order, `name`, type, `optional`, `default`, `label` and for a choice its
-  values. It reads only `field` and `rows` statements: a default or choice that uses a `let`, a
-  `table` or another field resolves but makes `fields` fail. Until 9.2 a portable text avoids that.
+- `fields` gives, in text order, `name`, type, `optional`, `default`, `label`, for a choice its
+  values and for a range its ends. It evaluates the block with the inputs so far, so a choice,
+  default or range that depends on an earlier field fits them. `check` and `warn` do not run; a
+  field without a valid value is `none`, and what cannot be computed from it is empty.
 
 ## 3. Text and lines
 
@@ -74,12 +74,14 @@ document  = "part" string "{" nl "param" "{" nl { statement nl } "}" nl
             { other-block } "}" ;
 statement = field | rows | table | let | check | warn ;
 
-field     = "field" name ":" type [ "?" ] [ "=" expr ] [ string ] ;
+field     = "field" name ":" type [ "?" ] [ "=" expr ] [ "in" range ] [ string ] ;
+range     = [ [ ">" ] expr ] ".." [ [ "<" ] expr ] ;     (* one end at least *)
 type      = "length" | "angle" | "count" | "text"
           | "choice" "(" option { "," option } ")" ;
 option    = expr ;                       (* a list, e.g. t.Col, gives its items *)
 rows      = "rows" name "(" column { "," column } ")" "=" list { "," list } ;
-table     = "table" name "=" table-name "[" column ":" expr "]" ;
+table     = "table" name "=" select ;
+select    = table-name "[" column ":" expr { "," column ":" expr } "]" ;
 let       = "let" name "=" expr ;
 check     = "check" expr ":" template ;
 warn      = "warn" expr ":" template ;
@@ -93,7 +95,7 @@ sum       = product { ( "+" | "-" ) product } ;
 product   = unary { ( "*" | "/" ) unary } ;
 unary     = "-" unary | postfix ;
 postfix   = primary { "." column | "[" [ expr ] ":" [ expr ] "]" } ;
-primary   = number | string | "none" | "true" | "false" | name | list
+primary   = select | table-name "." column | number | string | "none" | "true" | "false" | name | list
           | function "(" [ expr { "," expr } ] ")" | "(" expr ")" ;
 list      = "[" [ expr { "," expr } ] "]" ;
 
@@ -111,8 +113,7 @@ unary `+`, loop or definition of functions.
 The present reader is stricter about spaces than this grammar: exactly one after the keyword and
 after `:`, one on each side of `=` and before a message's `:`. It is laxer elsewhere, because it
 borrows Python's parser: `0x10`, `1_000`, `'x'`, `"a" "b"`, `"\x41"`, `True`, `1 # x`, non-ASCII and
-reserved names are accepted. None of that is PartParam, and a text must not use it. A column of an
-external table as a choice option must name an undotted table (*Defect*).
+reserved names are accepted. None of that is PartParam, and a text must not use it.
 
 ## 5. Values
 
@@ -138,14 +139,18 @@ left to right, stop early and give the last operand evaluated: `0 or 5` is `5`. 
 default", write `first`, never `or`. `a if c else b` evaluates only the branch taken.
 
 **Equality.** Numbers compare by value (`1 == 1.0`), text by code points; there is no tolerance
-(`0.1 + 0.2 == 0.3` is false). A number never equals a text: `1 == "1"` is false, and a lookup with
-the wrong kind finds no row. Text orders by code point. Ordering a number against text is a
+(`0.1 + 0.2 == 0.3` is false). A number never equals a text: `1 == "1"` is false. A lookup with a
+key of the wrong kind is a TextError, one with `none` finds the rows whose cell is `none`. Text orders by code point. Ordering a number against text is a
 TextError. `a < b < c` means `a < b and b < c`. `x in list` uses `==`; the right side is a list.
 (*Today* `true == 1` holds; do not use booleans as numbers.)
 
 **Operators.** `+` adds numbers or joins two texts or two lists; `*`, `/`, `-` take numbers only.
 Division by zero and a non-finite result are TextErrors. `x[a:b]` cuts a text or list, zero-based,
 end excluded, negative from the end. `row.Col` is a cell, `table.Col` the list of a whole column.
+
+**Selecting.** `f[DN: dn, PN: pn]` is the table of all rows in which every key matches, perhaps
+empty; `f[DN: dn].PN` is their column. Brackets on a table always select. A name of the document
+hides an external table of the same name.
 
 **Functions.** `sin cos tan` (degrees), `atan` (gives degrees), `sqrt abs`, `min max` (several
 arguments or one non-empty list), `first`, `round(x)`, `round(x, n)`. `round` works on the binary
@@ -161,9 +166,14 @@ one space.
   passes the same validation as an input. A choice matches an offered value that is equal or has the
   same text (`"25"` finds `25`) and yields the **offered** value, of its own kind. Text
   that reads as an equal number matches too (`"25"` finds `25.0`).
+- A range holds for input and default, both ends included; `>` before the lower or `<` before the
+  upper end excludes it. Its ends are numbers and may be computed; an end that is `none` does not
+  bound. A default with `in` or `if` stands in parentheses.
+- A choice offers each value once. It may depend on an earlier field:
+  `field pn: choice(f[DN: dn].PN) = 16`. Where nothing matches it offers nothing. A value no longer
+  offered is refused, never replaced.
 - `rows` makes a table; every row has as many cells as there are columns.
-- `table` takes the **first** matching row. A document's own table hides an external one of the same
-  name.
+- `table` takes the **first** matching row, or `none`.
 - `let` may reuse a name; the new value holds from there on, and the last one is the result. The one
   intended use is refining a field: `let l = first(l, z.L)`. Repeating a `field`, or a `field` over
   a `let`, runs today but has no use.
@@ -174,7 +184,8 @@ one space.
 |---|---|---|
 | required | a field without default and `?` | refusal "<label> missing" |
 | kind | `length angle count` want a finite number, `text` a text | refusal naming the label |
-| offered values | `choice(...)` | refusal naming label and value |
+| range | `in 50..150` | refusal naming label, value and what is allowed |
+| offered values | `choice(...)` | refusal naming label, value and what is offered |
 | between values | `check cond : "..."` | refusal with exactly this message |
 | advice | `warn cond : "..."` | message collected, the run goes on |
 
@@ -183,7 +194,7 @@ tapered or a > 5 : "..."`. Put `none` tests first. A rule sees the values as of 
 on a refined value stands after the `let`. The first failing `check` ends the run; order rules from
 cause to effect.
 
-A `count` must be whole. Any of the three may be 0 or negative: a text needs its own `check`.
+A `count` must be whole. Without a range any of the three may be 0 or negative.
 
 Placeholders: `{name}`, `{name:g}` (shortest, no trailing zeros), `{name:f}`, `{name:.1f}`. Only a
 plain name; any other brace is a TextError. Unknown names, lists and a number format on text or `none`
@@ -211,27 +222,8 @@ TextError or Refusal, never a crash.
 
 ## 9. Proposed
 
-Ordered by expected use. The conformance cases with status `proposed` show 9.1 and 9.2.
-
-**9.1 Ranges**, spelled as in Partdown: `field l: length = 100 in 1..2000 "Length"`. Inclusive;
-either end may be left out; `in >0..` excludes the end. Checked for defaults and inputs, reported by
-`fields`. No implicit range: a length may be 0 or negative unless the text
-says otherwise. A default with `in`, `if` or a comparison stands in parentheses.
-
-```ebnf
-field = "field" name ":" type ["?"] ["=" sum] ["in" range] [string] [when] ;
-range = [ [">"] expr ] ".." [ ["<"] expr ] ;
-when  = "when" expr ;
-```
-
-**9.2 Composite keys and dependent choices.** `table z = f[DN: dn, PN: pn]` needs every key to
-match. In an expression `f[DN: dn]` is the table of **all** matching rows, `f[DN: dn].PN` their
-column, so `field pn: choice(f[DN: dn].PN)` narrows by an earlier field. Brackets on a table always
-select; slices are for text and lists only. `fields(text, inputs, table)` then evaluates the block
-with the inputs so far: checks do not run, a required field left empty is `none`, and what cannot be
-computed from it is `none`. A value no longer offered is a refusal that lists what is. The host
-function becomes `rows(name, {column: value, ...})` and `columns(name)`. A key of the wrong kind is a
-TextError, not a silent `none`.
+Ordered by expected use. 9.1 (ranges) and 9.2 (composite keys, dependent choices) are implemented
+and described above.
 
 **9.3 Conditional fields.** `field ring: text? "Ring" when facing == "rtj"`. While the condition is
 false the field is not asked and is `none`; an input given for it is ignored and named in the

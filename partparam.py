@@ -26,9 +26,6 @@ MAX_ZAHL = 1e15
 MAX_SCHRITTE = 100_000      # je Ausdruck: Knoten und bewegte Werte
 MAX_MASS = 100_000.0        # mm
 
-# als ``wert`` an ``tabelle(name, spalte, wert)``: die ganze Spalte
-SPALTE = object()
-
 ARTEN = ("length", "angle", "count", "text", "choice")
 
 
@@ -38,6 +35,33 @@ class TeilFehler(ValueError):
 
 class TextFehler(TeilFehler):
     """Der Text selbst ist falsch; nennt seine Zeile."""
+
+
+class Tabelle(list):
+    """Zeilen (``dict``) mit ihren Spalten -- die kennt sie auch leer."""
+
+    def __init__(self, zeilen, spalten=None):
+        super().__init__(zeilen)
+        self.spalten = list(self[0] if spalten is None and self
+                            else spalten or ())
+
+    def spalte(self, name: str) -> list:
+        if name not in self.spalten and (self or self.spalten):
+            raise TextFehler(f"die Tabelle hat keine Spalte „{name}“")
+        return [z[name] for z in self]
+
+    def wo(self, schluessel: dict) -> "Tabelle":
+        """Die Zeilen, in denen jeder Schlüssel passt."""
+        out = self
+        for name, wert in schluessel.items():
+            zellen = [x for x in self.spalte(name) if x is not None]
+            if isinstance(wert, (list, dict)) or wert is not None and zellen \
+                    and not any(isinstance(x, str) == isinstance(wert, str)
+                                for x in zellen):
+                raise TextFehler(f"in der Spalte „{name}“ lässt sich "
+                                 f"{str(wert)[:40]!r} nicht suchen")
+            out = [z for z in out if z[name] == wert]
+        return Tabelle(out, self.spalten)
 
 
 # ------------------------------------------------------------- Ausdrücke
@@ -112,8 +136,32 @@ FUNKTIONEN = {
 }
 
 
-def rechne(ausdruck: str, werte: dict):
-    """Der Wert von ``ausdruck`` mit den Namen aus ``werte``."""
+def _von_aussen(n, werte: dict) -> str | None:
+    """``a.b.c`` als Name einer Tabelle von außen; ``None``, wo ``a`` ein
+    Wert des Textes ist."""
+    namen = []
+    while type(n) is ast.Attribute:
+        namen.append(n.attr)
+        n = n.value
+    if type(n) is not ast.Name or n.id in werte or n.id in _KONSTANTEN:
+        return None
+    return ".".join([n.id, *reversed(namen)])
+
+
+def _hole(name: str, tabelle) -> Tabelle:
+    try:
+        t = tabelle(name)
+        return t if isinstance(t, Tabelle) else Tabelle(t)
+    except TeilFehler:
+        raise
+    except (TypeError, ValueError, KeyError, AttributeError) as e:
+        raise TextFehler(f"die Tabelle „{name}“ ist nicht lesbar "
+                         f"({e})") from None
+
+
+def rechne(ausdruck: str, werte: dict, tabelle=None):
+    """Der Wert von ``ausdruck`` mit den Namen aus ``werte``; mit
+    ``tabelle`` auch aus Tabellen von außen."""
 
     schritte = 0
 
@@ -127,6 +175,23 @@ def rechne(ausdruck: str, werte: dict):
             raise TextFehler("das ist keine endliche Zahl bis 1e15")
         return x
 
+    def auswahl(n):
+        """``T[A: x, B: y]``: die passenden Zeilen einer Tabelle."""
+        nonlocal schritte
+        name = tabelle and _von_aussen(n.value, werte)
+        t = _hole(name, tabelle) if name else r(n.value)
+        if not isinstance(t, Tabelle):
+            return t, None
+        keys = {}
+        for s in n.slice.elts if type(n.slice) is ast.Tuple else [n.slice]:
+            if type(s) is not ast.Slice or type(s.lower) is not ast.Name \
+                    or s.upper is None or s.step or s.lower.id in keys:
+                raise TextFehler("eine Zeile sucht man mit "
+                                 "Tabelle[Spalte: Wert, …]")
+            keys[s.lower.id] = r(s.upper)
+        schritte += len(t) * len(keys)
+        return t, t.wo(keys)
+
     def _r(n):
         k = type(n)
         if k is ast.Constant and isinstance(n.value, (int, float, str)):
@@ -138,12 +203,12 @@ def rechne(ausdruck: str, werte: dict):
                 raise TextFehler(f"„{n.id}“ ist nicht bekannt")
             return werte[n.id]
         if k is ast.Attribute:
-            z = r(n.value)
+            name = tabelle and _von_aussen(n.value, werte)
+            z = _hole(name, tabelle) if name else r(n.value)
             if z is None:
                 return None
-            if isinstance(z, list) and z and all(
-                    isinstance(x, dict) and n.attr in x for x in z):
-                return [x[n.attr] for x in z]       # eine Spalte
+            if isinstance(z, Tabelle):
+                return z.spalte(n.attr)
             if not isinstance(z, dict) or n.attr not in z:
                 raise TextFehler(f"die Tabelle hat keine Spalte „{n.attr}“")
             return z[n.attr]
@@ -175,10 +240,14 @@ def rechne(ausdruck: str, werte: dict):
                     return False
                 links = rechts
             return True
-        if k is ast.Subscript and isinstance(n.slice, ast.Slice) \
-                and n.slice.step is None:
+        if k is ast.Subscript:
+            wert, zeilen_ = auswahl(n)
             s = n.slice
-            return r(n.value)[r(s.lower) if s.lower else None:
+            if zeilen_ is not None:
+                return zeilen_
+            if type(s) is not ast.Slice or s.step:
+                raise TextFehler("das ist in einem Ausdruck nicht erlaubt")
+            return wert[r(s.lower) if s.lower else None:
                               r(s.upper) if s.upper else None]
         if k is ast.Call and isinstance(n.func, ast.Name) \
                 and n.func.id in FUNKTIONEN and not n.keywords:
@@ -281,43 +350,86 @@ MUSTER = {
               r'(?: "([^"]*)")?'),
     "rows": rf"({NAME}) \(([\w, ]+)\) = (.+)",
     "let": rf"({NAME}) = (.+)",
-    "table": rf"({NAME}) = ([\w.]+)\[(\w+): (.+)\]",
+    "table": rf"({NAME}) = ([\w.]+\[.+\])",
     "check": r'(.+) : "([^"]*)"',
     "warn": r'(.+) : "([^"]*)"',
 }
 
 
 def feld(rest: str, werte: dict, tabelle) -> dict:
-    """``{name, art, leer, vorgabe, label[, wahl]}`` eines ``field``."""
+    """``{name, art, leer, vorgabe, label[, wahl][, bereich]}`` eines
+    ``field``."""
+    rest, bereich = _bereich(rest, werte, tabelle)
     m = lies(MUSTER["field"], "field", rest)
     name, art, wahl, leer, vorgabe, label = m.groups()
     if art not in ARTEN or (art == "choice") != bool(wahl):
         raise TextFehler(f"„{art}“ ist keine Art: length, angle, count, "
                          "text oder choice(…)")
+    if bereich and art in ("text", "choice"):
+        raise TextFehler("einen Bereich hat nur length, angle oder count")
     f = {"name": name, "art": art, "leer": bool(leer),
-         "vorgabe": rechne(vorgabe, werte) if vorgabe else None,
+         "vorgabe": rechne(vorgabe, werte, tabelle) if vorgabe else None,
          "label": label or name}
     if wahl:
         f["wahl"] = _auswahl(wahl, werte, tabelle)
+    if bereich:
+        f["bereich"] = bereich
     return f
 
 
+def _bereich(rest: str, werte: dict, tabelle) -> tuple:
+    """``(rest ohne ihn, Bereich)`` zu ``… in 50..150``; mit ``>`` oder
+    ``<`` gehört die Grenze nicht dazu, eine Seite darf fehlen::
+
+        {min, max, ohne_min, ohne_max}
+    """
+    vorn, *hinten = teile(rest, " in ")
+    m = hinten and re.fullmatch(
+        r'(>?)([^"]*?)\.\.(<?)([^"]*?)( "[^"]*")?', hinten[-1])
+    if not m:
+        return rest, None
+    grenzen = [rechne(x, werte, tabelle) if x.strip() else None
+               for x in (m[2], m[4])]
+    if not (m[2].strip() or m[4].strip()) or any(
+            x is not None and (isinstance(x, bool)
+                               or not isinstance(x, (int, float)))
+            for x in grenzen):
+        raise TextFehler("ein Bereich ist „in 50..150“, „in >0..“ oder "
+                         "„in ..150“ aus Zahlen")
+    return (" in ".join([vorn, *hinten[:-1]]) + (m[5] or ""),
+            {"min": grenzen[0], "max": grenzen[1],
+             "ohne_min": bool(m[1]), "ohne_max": bool(m[3])})
+
+
+def _im_bereich(f: dict, wert) -> None:
+    b = f["bereich"]
+    lo, hi = b["min"], b["max"]
+    if (lo is None or wert > lo or wert == lo and not b["ohne_min"]) and (
+            hi is None or wert < hi or wert == hi and not b["ohne_max"]):
+        return
+    erlaubt = " und ".join(
+        f"{wort} {x:.10g}" for x, wort in (
+            (lo, "über" if b["ohne_min"] else "mindestens"),
+            (hi, "unter" if b["ohne_max"] else "höchstens"))
+        if x is not None)
+    raise TeilFehler(f"{f['label']}: {wert:.10g} geht nicht, erlaubt ist "
+                     f"{erlaubt}.")
+
+
 def _auswahl(wahl: str, werte: dict, tabelle) -> list:
-    """Die Werte einer Auswahl: einzelne, dazwischen ganze Spalten einer
-    eigenen Tabelle oder einer von außen."""
+    """Die Werte einer Auswahl, jeder einmal: einzelne, dazwischen ganze
+    Spalten. Leer, wo zu den Eingaben davor keine Zeile passt."""
     out = []
     for teil in teile(wahl, ","):
-        m = re.fullmatch(rf"({NAME})\.({NAME})", teil.strip())
-        if m and m[1] not in werte:
-            w = tabelle(m[1], m[2], SPALTE)
-        else:
-            w = rechne(teil.strip(), werte)
+        w = rechne(teil, werte, tabelle)
         out += w if isinstance(w, list) else [w]
-        if len(out) > MAX_WAHL:
-            break
-    if not out or len(out) > MAX_WAHL or not all(
-            isinstance(x, (int, float, str)) for x in out):
-        raise TextFehler(f"eine Auswahl braucht 1 bis {MAX_WAHL} Werte")
+        if len(out) > MAX_LISTE:
+            raise TextFehler("die Auswahl ist zu lang")
+    if not all(isinstance(x, (int, float, str)) for x in out):
+        raise TextFehler("eine Auswahl besteht aus Zahlen und Texten")
+    out = list(dict.fromkeys(out))
+    if len(out) > MAX_WAHL:
+        raise TextFehler(f"eine Auswahl hat höchstens {MAX_WAHL} Werte")
     return out
 
 
@@ -330,7 +442,7 @@ def eigene_tabelle(rest: str, werte: dict) -> tuple:
         if not isinstance(z, list) or len(z) != len(spalten):
             raise TextFehler(f"Reihe {i} von „{m[1]}“ hat nicht "
                              f"{len(spalten)} Werte")
-    return m[1], [dict(zip(spalten, z)) for z in zeilen]
+    return m[1], Tabelle((dict(zip(spalten, z)) for z in zeilen), spalten)
 
 
 def _wert(f: dict, eingaben: dict):
@@ -347,7 +459,10 @@ def _wert(f: dict, eingaben: dict):
         for x in f["wahl"]:
             if x == wert or str(x) == str(wert) or _gleiche_zahl(x, wert):
                 return x
-        raise TeilFehler(f"{f['label']}: „{wert}“ steht nicht zur Wahl.")
+        gibt = ", ".join(_kurz(x) for x in f["wahl"][:12]) or "nichts"
+        raise TeilFehler(f"{f['label']}: „{_kurz(wert)}“ steht nicht zur "
+                         f"Wahl. Es gibt {gibt}"
+                         f"{', …' if len(f['wahl']) > 12 else ''}.")
     if f["art"] == "text":
         passt = isinstance(wert, str)
     else:
@@ -356,7 +471,13 @@ def _wert(f: dict, eingaben: dict):
             and (f["art"] != "count" or wert == int(wert))
     if not passt:
         raise TeilFehler(f"{f['label']}: {str(wert)[:40]!r} passt nicht.")
+    if "bereich" in f:
+        _im_bereich(f, wert)
     return wert
+
+
+def _kurz(x) -> str:
+    return f"{x:.10g}" if isinstance(x, float) else str(x)[:40]
 
 
 def _gleiche_zahl(x, text) -> bool:
@@ -371,38 +492,24 @@ def _gleiche_zahl(x, text) -> bool:
 def anweisung(wort: str, rest: str, werte: dict, eingaben: dict, tabelle,
               warnungen: list) -> None:
     """Eine Anweisung des Blocks; was sie ergibt, steht in ``werte``."""
-    m = lies(MUSTER[wort], wort, rest)
     if wort == "field":
         f = feld(rest, werte, tabelle)
         werte[f["name"]] = _wert(f, eingaben)
-    elif wort == "rows":
+        return
+    m = lies(MUSTER[wort], wort, rest)
+    if wort == "rows":
         werte[m[1]] = eigene_tabelle(rest, werte)[1]
     elif wort == "let":
-        werte[m[1]] = rechne(m[2], werte)
+        werte[m[1]] = rechne(m[2], werte, tabelle)
     elif wort == "table":
-        werte[m[1]] = _zeile(m[2], m[3], rechne(m[4], werte), werte, tabelle)
-    elif not rechne(m[1], werte):
+        zeilen_ = rechne(m[2], werte, tabelle)
+        if not isinstance(zeilen_, Tabelle):
+            raise TextFehler(f"„{m[2]}“ ist keine Tabelle")
+        werte[m[1]] = zeilen_[0] if zeilen_ else None
+    elif not rechne(m[1], werte, tabelle):
         if wort == "check":
             raise TeilFehler(einsetzen(m[2], werte))
         warnungen.append(einsetzen(m[2], werte))
-
-
-def _zeile(name: str, spalte: str, wert, werte: dict, tabelle):
-    """Die Zeile einer eigenen Tabelle, sonst einer von außen."""
-    eigen = werte.get(name)
-    if isinstance(eigen, list):
-        if not eigen or not isinstance(eigen[0], dict):
-            raise TextFehler(f"„{name}“ ist keine Tabelle")
-        if spalte not in eigen[0]:
-            raise TextFehler(f"„{name}“ hat keine Spalte „{spalte}“")
-        return next((z for z in eigen if z[spalte] == wert), None)
-    try:
-        return tabelle(name, spalte, wert)
-    except TeilFehler:
-        raise
-    except (TypeError, ValueError, KeyError, AttributeError):
-        raise TextFehler(f"in „{name}“ lässt sich {wert!r} nicht "
-                         "suchen") from None
 
 
 # ------------------------------------------------- ein Text für sich
@@ -464,7 +571,7 @@ def anweisungen(quelle: str):
         yield nr, wort, rest
 
 
-def _keine_tabelle(name, _spalte, _wert):
+def _keine_tabelle(name):
     raise TextFehler(f"keine Tabelle „{name}“")
 
 
@@ -472,8 +579,8 @@ def auswerten(quelle: str, eingaben: dict | None = None,
               tabelle=_keine_tabelle) -> tuple:
     """``(Werte, Warnungen)`` des Textes mit diesen Eingaben.
 
-    ``tabelle(name, spalte, wert)`` gibt die Zeile einer Tabelle von außen
-    als ``dict`` oder ``None``; mit ``wert is SPALTE`` die ganze Spalte.
+    ``tabelle(name)`` gibt die Zeilen einer Tabelle von außen, jede ein
+    ``dict`` mit denselben Spalten.
     Eine verletzte Regel ist :class:`TeilFehler`, ein Fehler im Text
     :class:`TextFehler` mit seiner Zeile.
     """
@@ -491,22 +598,48 @@ def auswerten(quelle: str, eingaben: dict | None = None,
     return werte, warnungen
 
 
-def felder(anweisungen_, tabelle=_keine_tabelle) -> list:
+def felder(anweisungen_, tabelle=_keine_tabelle,
+           eingaben: dict | None = None) -> list:
     """Die Eingabefelder, auch wo der Text noch nichts ergibt::
 
-        {name, art, leer, vorgabe, label[, wahl]}
+        {name, art, leer, vorgabe, label[, wahl][, bereich]}
 
-    ``anweisungen_`` ist ein Text oder seine ``(Nummer, Wort, Rest)``.
+    ``anweisungen_`` ist ein Text oder seine ``(Nummer, Wort, Rest)``. Mit
+    den bisherigen ``eingaben`` stimmen auch Auswahl, Vorgabe und Bereich,
+    die von einem Feld davor abhängen; was davon (noch) nicht zu rechnen
+    ist, ist leer. Regeln werden nicht geprüft.
     """
     if isinstance(anweisungen_, str):
         anweisungen_ = anweisungen(anweisungen_)
-    out, werte = [], {}
+    out, werte, offen = [], {}, False
     for nr, wort, rest in anweisungen_:
+        if wort in ("check", "warn"):
+            continue
+        if wort != "field":
+            name = rest.partition(" ")[0]
+            try:
+                anweisung(wort, rest, werte, {}, tabelle, [])
+            except TextFehler as e:
+                if wort == "rows":
+                    raise TextFehler(f"Zeile {nr}: {e}") from None
+                offen = True
+                werte[name] = None
+            continue
         try:
-            if wort == "rows":
-                key, werte[key] = eigene_tabelle(rest, werte)
-            elif wort == "field":
-                out.append(feld(rest, werte, tabelle))
+            f = feld(rest, werte, tabelle)
         except TextFehler as e:
-            raise TextFehler(f"Zeile {nr}: {e}") from None
+            m = re.match(MUSTER["field"], rest)
+            if not offen or not m or m[2] not in ARTEN:
+                raise TextFehler(f"Zeile {nr}: {e}") from None
+            label = re.search(r'"([^"]*)"$', rest)
+            f = {"name": m[1], "art": m[2], "leer": bool(m[4]),
+                 "vorgabe": None, "label": label[1] if label else m[1]}
+            if m[2] == "choice":
+                f["wahl"] = []
+        out.append(f)
+        try:
+            werte[f["name"]] = _wert(f, eingaben or {})
+        except TeilFehler:
+            werte[f["name"]] = None
+        offen = offen or werte[f["name"]] is None
     return out
