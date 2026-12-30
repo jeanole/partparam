@@ -523,7 +523,8 @@ def zeilen(quelle: str):
         raise TextFehler(f"Der Text hat mehr als {MAX_ZEILEN} Zeilen.")
     offen, ab = "", 0
     for nr, roh in enumerate(alle, 1):
-        zeile = teile(roh, "//")[0].strip()
+        # ein Kommentar beginnt überall außer in Anführungszeichen
+        zeile = re.match(r'(?:"[^"]*"|(?!//).)*', roh)[0].strip()
         if not zeile:
             continue
         ab = ab if offen else nr

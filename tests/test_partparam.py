@@ -198,3 +198,17 @@ def test_conformance():
     r = subprocess.run([sys.executable, ordner / "run.py"],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_comment_after_an_open_bracket():
+    text = """part "x" { // the part
+      param { // its values, all of them
+        rows t (a, b) = [1, "x//y"], // first (row
+                        [2, "z"]     // second
+        let b = t[a: 1].b
+        let c = max(1, // one
+                    2)
+      }
+    }"""
+    werte = partparam.auswerten(text)[0]
+    assert (list(werte["b"]), werte["c"]) == (["x//y"], 2)
