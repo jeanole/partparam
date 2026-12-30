@@ -42,3 +42,7 @@ still change, and messages and function names are German for now.
 ```bash
 python -m pytest
 ```
+
+## Licence
+
+Apache-2.0, see [`LICENSE`](LICENSE).
