@@ -3,37 +3,34 @@
 PartParam turns a few inputs and some tables into the named values of a part: fields, lookups,
 formulas and rules. It draws nothing and builds nothing.
 
-Sections 1-8 are **implemented today**; where the interpreter differs, the text says so (*Defect*).
+Sections 1-8 are **implemented today**; where the interpreter differs, the text says so (*today*).
 Section 9 is **proposed**: nothing there may be relied on yet.
 
 ## 1. Purpose and boundaries
 
-| Layer | Question | Reads | Gives |
-|---|---|---|---|
-| **PartParam** | which sizes does this part have, and may it exist? | inputs, tables | values, warnings, or a refusal |
-| **Form / Partdown** | what body is that? | values | a solid |
-| **PartDim** | what does its drawing state? | values, the form's points | dimensions, notes |
+PartParam answers one question: which sizes does this part have, and may it exist? It reads inputs
+and tables and gives values, warnings or a refusal. What a value is used for is not its business.
 
-A layer knows only the ones before it. A rule about the finished body (`size.x <= 50`) belongs to
-Partdown, a rule between sizes (`d < D`) to PartParam.
+It is made to feed a parametric part, for instance one written in Partdown. A rule about the
+finished body (`size.x <= 50`) belongs to the part, a rule between sizes (`d < D`) to PartParam.
 
-Partdown 2 already has typed parameters with range and label, `let`, arithmetic, lists and size
-checks. Its guide knows no text values, choices, optional parameters, conditions, tables or messages
-of a `check`: those are what PartParam is for. Shared notions keep Partdown's meaning: the types
-`length`, `angle`, `count`, bare numbers as mm and degrees, trigonometry in degrees, `//` comments,
-operator precedence. An input is a `field`, not a `param`, because it may be optional, text or a
-choice. Only finite numbers cross into Partdown, never text or `none`.
+Shared notions keep Partdown's meaning: the types `length`, `angle`, `count`, bare numbers as mm and
+degrees, trigonometry in degrees, `//` comments, operator precedence. An input is a `field`, not a
+`param`, because it may be optional, text or a choice. Only finite numbers cross into a Partdown
+part, never text, booleans, lists or `none`; a value goes to the `param` of the same name.
 
 ## 2. Interface
 
-```
-resolve(text, inputs, table) -> values, warnings   | Refusal | TextError
-fields(text, table, inputs)  -> the input fields   | TextError
-```
+An interpreter offers two functions.
+
+| Function | Gives |
+|---|---|
+| `resolve(text, inputs, table)` | values and warnings, or a Refusal, or a TextError |
+| `fields(text, inputs, table)` | the input fields, or a TextError |
 
 - `inputs`: map from field name to value. An absent key and a null both mean "not given". The host
   turns form text into numbers and drops empty strings; only a `choice` accepts the text form of its
-  value. An input no field names is a TextError.
+  value. An input no field names is a Refusal, given after the text has run without one.
 - `table(name)`: supplied by the host. Returns the rows of that table in order, each a map with the
   same columns to number, text, boolean or none. An unknown table is a TextError. The function must
   be pure during one resolve. Selecting is the interpreter's work, so own and external tables behave
@@ -42,36 +39,41 @@ fields(text, table, inputs)  -> the input fields   | TextError
 - **Refusal**: the text is sound, these inputs do not fit (required field empty, value not offered,
   `check` failed). **TextError**: the text is wrong; it names the line. The first of either ends the
   run; there is no partial result.
-- `fields` gives, in text order, `name`, type, `optional`, `default`, `label`, for a choice its
-  values and for a range its ends. It evaluates the block with the inputs so far, so a choice,
+- `fields` gives, in text order, `name`, `type`, `optional`, `default`, `label`, for a choice its
+  `options` and for a range its ends. It evaluates the text with the inputs so far, so a choice,
   default or range that depends on an earlier field fits them. `check` and `warn` do not run; a
   field without a valid value is `none`, and what cannot be computed from it is empty.
 
+In this repository `partparam_en.py` has these functions. `partparam.py`, which does the work, names
+them `auswerten(text, inputs, table)` and `felder(text, table, inputs)`, and its errors `TeilFehler`
+and `TextFehler`, a subclass of the first.
+
 ## 3. Text and lines
 
-```
-part "Bush" {
-  param {
-    rows size (DN, d, D) = [15, 21.6, 30], [20, 27.2, 36]
-    field dn: choice(size.DN) = 20 "Nominal size"
-    field l: length = 25 "Length (mm)"
-    table z = size[DN: dn]
-    let wall = (z.D - z.d) / 2
-    check l > 0 : "A length of {l:g} mm is not possible."
-    warn wall >= 4 : "The wall is only {wall:.1f} mm."
-  }
-}
+```partparam
+rows size (DN, d, D) = [15, 16, 24], [20, 21, 30]
+field dn: choice(size.DN) = 20 "Nominal size"
+field l: length = 25 "Length (mm)"
+table z = size[DN: dn]
+let wall = (z.D - z.d) / 2                    // -> 4.5
+check l > 0 : "A length of {l:g} mm is not possible."
+warn wall >= 4 : "The wall is only {wall:.1f} mm."
 ```
 
-A statement is one line; it continues while a `(` or `[` is open or the line ends in `=` or `,`.
-Later blocks (`shape`, `dim`) belong to the other layers. They are not
-read. A text may also be the statements alone, without `part` and `param`.
+A text is a list of statements. A statement is one line; it continues while a `(` or `[` is open or
+the line ends in `=` or `,`. `//` outside quotes starts a comment that ends with the line. Empty
+lines count for line numbers only. A file is UTF-8 and is named `*.partparam`.
+
+**Embedded.** A host that keeps several kinds of text in one document may wrap the statements: a
+first line `part "…" {`, then blocks `name {` … `}` each closed by a `}` on a line of its own, then a
+closing `}`. The interpreter then reads the block `param` and skips all others. Such a document is
+not a Partdown file, although its first line looks like one, and Partdown programs refuse it. For a
+Partdown part write a file of its own beside it.
 
 ## 4. Grammar
 
 ```ebnf
-document  = "part" string "{" nl "param" "{" nl { statement nl } "}" nl
-            { other-block } "}" ;
+document  = { statement nl } ;           (* or embedded, section 3 *)
 statement = field | rows | table | let | check | warn ;
 
 field     = "field" name ":" type [ "?" ] [ "=" expr ] [ "in" range ] [ string ] ;
@@ -225,7 +227,7 @@ TextError or Refusal, never a crash.
 Ordered by expected use. 9.1 (ranges) and 9.2 (composite keys, dependent choices) are implemented
 and described above.
 
-**9.3 Conditional fields.** `field ring: text? "Ring" when facing == "rtj"`. While the condition is
+**9.3 Conditional fields.** `field ring: text? "Ring" when facing == "groove"`. While the condition is
 false the field is not asked and is `none`; an input given for it is ignored and named in the
 result's `ignored`. `check` and `warn` take `when` too.
 
@@ -253,7 +255,7 @@ them. A document may start with `partparam 1`; an unknown version is refused, as
 
 ## 10. Conformance
 
-`conformance/*.part`; the first line of each states status, inputs and expectation. `python
+`conformance/*.partparam`; the first line of each states status, inputs and expectation. `python
 conformance/run.py` runs each in its own process with time and memory
 limits, and fails if a `today` case breaks or a `defect` or `proposed` case starts to pass (then
 change its status).
