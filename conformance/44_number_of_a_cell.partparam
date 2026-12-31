@@ -1,0 +1,4 @@
+// today | {} | ok {"a": 33, "b": null, "c": 2}
+let a = number("33")
+let b = number("middle")
+let c = floor(2.7)

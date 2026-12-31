@@ -27,9 +27,26 @@ warn l <= 30 : "{l:.1f} mm is long."
 // warning: 35.0 mm is long.
 ```
 
-These are all the statements: `rows field table let check warn`.
-Types: `length angle count text choice(…)`. Functions: `sin cos tan atan sqrt abs
-min max round first`.
+Several of something, a different number each time:
+
+```partparam
+// with taps = "0 / 15; 90"
+field taps: rows(angle: angle "Angle", depth: length?) "Taps"
+each t in taps {
+  check t.angle < 360 : "Tap {t.nr}: {t.angle:g} is more than a full turn."
+  add bores (angle: t.angle, depth: first(t.depth, 12))
+}
+when len(bores) > 1 {
+  warn min(b.depth for b in bores) > 12 : "A shallow bore."
+}
+let depths = bores.depth                      // -> [15, 12]
+// warning: A shallow bore.
+```
+
+These are all the statements: `rows field table let check warn add`, and the
+blocks `each … in … {` and `when … {`. Types: `length angle count text choice(…)
+rows(…)`. Functions: `sin cos tan atan sqrt abs min max round floor first len sum
+any all join number`.
 
 ## Rules
 
@@ -38,15 +55,18 @@ min max round first`.
 2. Exactly one space after the keyword, after the `:` of a field, around `=` and
    on both sides of the `:` before a message.
 3. Declare before use, top to bottom.
-4. No units: mm and degrees. No `%`, `**`, `x[0]`, loops or functions of your own.
+4. No units: mm and degrees. No `%`, `**` or functions of your own. Repeating goes
+   over rows, a list or `1..n` only, at most 200.
 5. `check` and `warn` state what must **hold**, not what is wrong.
 6. An optional field (`?`) is `none` when empty. Complete it with
    `let l = first(l, row.L)`, never with `or`.
 7. Text is not number: `1 == "1"` is false. Keep one kind per column.
 8. A default with `in` or `if` stands in round brackets.
 9. Name the values exactly like the `param` of the Partdown file.
-10. Units, text made from numbers, fields that appear only sometimes: not
-    possible yet. Say so; do not invent syntax.
+10. A `let` inside `each` is gone after it. Collect with `add`.
+11. A list or table cannot become a `param` of a Partdown file, only a number.
+12. Units, fields that appear only sometimes: not possible yet. Say so; do not
+    invent syntax.
 
 ## Loop
 

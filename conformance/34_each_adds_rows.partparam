@@ -1,0 +1,7 @@
+// today | {} | ok {"n": 3, "z": [10, 20, 30], "nr": [1, 2, 3]}
+each i in 1..3 {
+  add holes (z: i * 10)
+}
+let n = len(holes)
+let z = holes.z
+let nr = holes.nr

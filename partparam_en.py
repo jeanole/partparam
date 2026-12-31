@@ -41,6 +41,17 @@ MESSAGES = [
      "The part lacks a closing brace."),
     (r"„(.*)“ ist keine Anweisung", "'{0}' is not a statement"),
     (r"„(.*)“ ist nicht zu lesen", "cannot read '{0}'"),
+    # blocks
+    (r"Einem Block fehlt seine „\}“\.", "A block lacks its closing brace."),
+    (r"„each … in“ geht über .*",
+     "'each ... in' goes over rows, a list or 1..n"),
+    (r"gezählt wird von\.\.bis in ganzen Zahlen, höchstens (\d+)",
+     "counting is from..to in whole numbers, at most {0}"),
+    (r"das sind zu viele Wiederholungen", "too many repetitions"),
+    (r"der Text rechnet zu viel – .*",
+     "the text computes too much: too many repetitions, also nested ones"),
+    (r"„(.*)“ ist keine Tabelle aus add", "'{0}' is not a table made by add"),
+    (r"„(.*)“ hat höchstens (\d+) Zeilen", "'{0}' has at most {1} rows"),
     # tables
     (r"keine Tabelle „(.*)“", "no table '{0}'"),
     (r"„(.*)“ ist keine Tabelle", "'{0}' is not a table"),
@@ -61,6 +72,9 @@ MESSAGES = [
     (r"dieser Vergleich ist nicht erlaubt", "this comparison is not allowed"),
     (r"das ist in einem Ausdruck nicht erlaubt",
      "not allowed in an expression"),
+    (r"„for … in“ geht über Zeilen oder eine Liste",
+     "'for ... in' goes over rows or a list"),
+    (r"einen Eintrag (.*) gibt es nicht", "there is no entry {0}"),
     (r"„(.*)“ ist kein Ausdruck", "'{0}' is not an expression"),
     (r"„(.*)“ lässt sich nicht rechnen \((.*)\)",
      "cannot compute '{0}' ({1})"),
@@ -76,7 +90,9 @@ MESSAGES = [
     (r"die Meldung ist zu lang", "the message is too long"),
     # fields
     (r"„(.*)“ ist keine Art: .*",
-     "'{0}' is not a type: length, angle, count, text or choice(...)"),
+     "'{0}' is not a type: length, angle, count, text, choice(...) "
+     "or rows(...)"),
+    (r"eine Reihe hat keine Reihen in sich", "a row has no rows in it"),
     (r"einen Bereich hat nur length, angle oder count",
      "only length, angle and count take a range"),
     (r"ein Bereich ist „in 50\.\.150“, .*",
@@ -86,7 +102,13 @@ MESSAGES = [
      "a choice consists of numbers and texts"),
     (r"eine Auswahl hat höchstens (\d+) Werte",
      "a choice has at most {0} values"),
-    # inputs that do not fit
+    # inputs that do not fit; the rows of a table first
+    (r"(.*): die Liste ist nicht zu lesen\.", "{0}: cannot read the list."),
+    (r"(.*): das sind keine Zeilen \(höchstens (\d+)\)\.",
+     "{0}: these are no rows (at most {1})."),
+    (r"(.*), Zeile (\d+): erwartet werden (.*)",
+     "{0}, row {1}: expected are {2}"),
+    (r"(.*), Zeile (\d+), (.*)", "{0}, row {1}, {2}"),
     (r"Unbekannte Eingaben: (.*)", "Unknown inputs: {0}"),
     (r"(.*): „(.*)“ steht nicht zur Wahl\. Es gibt nichts\.",
      "{0}: '{1}' is not offered. Nothing is."),
@@ -99,7 +121,8 @@ MESSAGES = [
 ]
 # the parts of a message that are messages, or words, of their own
 _INNER = {r"Zeile (\d+): (.*)": 1,
-          r"„(.*)“ lässt sich nicht rechnen \((.*)\)": 1}
+          r"„(.*)“ lässt sich nicht rechnen \((.*)\)": 1,
+          r"(.*), Zeile (\d+), (.*)": 2}
 _RANGE = {"mindestens": "at least", "höchstens": "at most",
           "über": "more than", "unter": "less than", "und": "and"}
 
@@ -151,14 +174,19 @@ def resolve(text: str, inputs: dict | None = None, table=None) -> tuple:
 def fields(text: str, inputs: dict | None = None, table=None) -> list:
     """The inputs a text asks for, in its order::
 
-        {name, type, optional, default, label[, options][, range]}
+        {name, type, optional, default, label[, options][, range]
+         [, columns]}
         range: {min, max, min_excluded, max_excluded}
 
     Options, default and range fit the ``inputs`` given so far.
     """
+    return _fields(_call(partparam.felder, text,
+                         table or partparam._keine_tabelle, inputs))
+
+
+def _fields(found: list) -> list:
     out = []
-    for f in _call(partparam.felder, text,
-                   table or partparam._keine_tabelle, inputs):
+    for f in found:
         g = {"name": f["name"], "type": f["art"], "optional": f["leer"],
              "default": f["vorgabe"], "label": f["label"]}
         if "wahl" in f:
@@ -167,5 +195,7 @@ def fields(text: str, inputs: dict | None = None, table=None) -> list:
             g["range"] = {"min": b["min"], "max": b["max"],
                           "min_excluded": b["ohne_min"],
                           "max_excluded": b["ohne_max"]}
+        if "spalten" in f:              # of rows(...): fields themselves
+            g["columns"] = _fields(f["spalten"])
         out.append(g)
     return out

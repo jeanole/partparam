@@ -47,7 +47,7 @@ def test_every_message_has_an_english_one():
     ("let a = b.c", {}, "Line 1: no table 'b'"),
     ("lets a = 1", {}, "Line 1: 'lets' is not a statement"),
     ("field a: size", {}, "Line 1: 'size' is not a type: length, angle, "
-                          "count, text or choice(...)"),
+                          "count, text, choice(...) or rows(...)"),
     ('check 1 > 2 : "{a:d}"', {}, "Line 1: '{a:d}' is not a placeholder: "
                                   "{name}, {name:g} or {name:.1f}"),
     ("field a: choice(1)", {"a": 2, "b": 1},
@@ -59,6 +59,21 @@ def test_every_message_has_an_english_one():
      "a: 6 is not possible, allowed is at most 5."),
     ("let a = 1", {"x": 1, "y": 2}, "Unknown inputs: x, y"),
     ("let a = (1", {}, "Line 1: the statement does not end"),
+    ("each i in 5 {\n}", {},
+     "Line 1: 'each ... in' goes over rows, a list or 1..n"),
+    ("each i in 1..201 {\n}", {},
+     "Line 1: counting is from..to in whole numbers, at most 200"),
+    ("let a = [1, 2][5]", {}, "Line 1: there is no entry 5"),
+    ("let a = [x for x in 5]", {},
+     "Line 1: 'for ... in' goes over rows or a list"),
+    ("field t: rows(a: length)", {"t": "x"},
+     "t, row 1, a: 'x' does not fit."),
+    ("field t: rows(a: length)", {"t": [{}]}, "t, row 1, a is missing."),
+    ("field t: rows(a: length)", {"t": "1 / 2"},
+     "t, row 1: expected are a"),
+    ("field t: rows(a: length)", {"t": "[{"}, "t: cannot read the list."),
+    ("field t: rows(a: length)", {"t": 5},
+     "t: these are no rows (at most 200)."),
 ])
 def test_messages(text, inputs, message):
     with pytest.raises(pp.PartParamError) as e:
@@ -82,3 +97,15 @@ def test_fields():
                                          "min_excluded": False,
                                          "max_excluded": True}}
     assert b["options"] == [1, 2]
+
+
+def test_a_table_as_input():
+    f, = pp.fields('field t: rows(a: angle "A", d: length?) "Taps"')
+    assert (f["type"], f["label"]) == ("rows", "Taps")
+    assert [(c["name"], c["type"], c["optional"]) for c in f["columns"]] == [
+        ("a", "angle", False), ("d", "length", True)]
+
+
+def test_an_open_block():
+    with pytest.raises(pp.TextError, match="^A block lacks"):
+        pp.resolve("when true {\nlet a = 1")

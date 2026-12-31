@@ -1,0 +1,6 @@
+// today | {} | ok {"n": 0}
+// the table is there, also where no row was added
+when 1 > 2 {
+  add t (z: 1)
+}
+let n = len(t)

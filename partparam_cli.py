@@ -81,6 +81,8 @@ def show(v) -> str:
 
 def show_field(f: dict) -> str:
     out = f"{f['name']}: {f['type']}{'?' if f['optional'] else ''}"
+    if "columns" in f:
+        out += f"({', '.join(map(show_field, f['columns']))})"
     if f["default"] is not None:
         out += f" = {show(f['default'])}"
     if "options" in f:

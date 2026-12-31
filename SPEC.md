@@ -1,4 +1,4 @@
-# PartParam: specification (draft 0.1)
+# PartParam: specification (draft 0.2)
 
 PartParam turns a few inputs and some tables into the named values of a part: fields, lookups,
 formulas and rules. It draws nothing and builds nothing.
@@ -40,7 +40,7 @@ An interpreter offers two functions.
   `check` failed). **TextError**: the text is wrong; it names the line. The first of either ends the
   run; there is no partial result.
 - `fields` gives, in text order, `name`, `type`, `optional`, `default`, `label`, for a choice its
-  `options` and for a range its ends. It evaluates the text with the inputs so far, so a choice,
+  `options`, for a range its ends and for `rows` its `columns`, described like fields. It evaluates the text with the inputs so far, so a choice,
   default or range that depends on an earlier field fits them. `check` and `warn` do not run; a
   field without a valid value is `none`, and what cannot be computed from it is empty.
 
@@ -66,25 +66,33 @@ lines count for line numbers only. A file is UTF-8 and is named `*.partparam`.
 
 **Embedded.** A host that keeps several kinds of text in one document may wrap the statements: a
 first line `part "…" {`, then blocks `name {` … `}` each closed by a `}` on a line of its own, then a
-closing `}`. The interpreter then reads the block `param` and skips all others. Such a document is
+closing `}`. The interpreter then reads the block `param` and skips all others, also a block
+`build {` … `}` behind the part. Such a document is
 not a Partdown file, although its first line looks like one, and Partdown programs refuse it. For a
 Partdown part write a file of its own beside it.
 
 ## 4. Grammar
 
 ```ebnf
-document  = { statement nl } ;           (* or embedded, section 3 *)
-statement = field | rows | table | let | check | warn ;
+document  = { item } ;                   (* or embedded, section 3 *)
+item      = ( field | rows | table ) nl | step ;
+step      = ( let | add | check | warn ) nl | each | when ;
+each      = "each" name "in" ( expr | expr ".." expr ) "{" nl { step } "}" nl ;
+when      = "when" expr "{" nl { step } "}" nl ;
 
 field     = "field" name ":" type [ "?" ] [ "=" expr ] [ "in" range ] [ string ] ;
 range     = [ [ ">" ] expr ] ".." [ [ "<" ] expr ] ;     (* one end at least *)
 type      = "length" | "angle" | "count" | "text"
-          | "choice" "(" option { "," option } ")" ;
+          | "choice" "(" option { "," option } ")"
+          | "rows" "(" cell { "," cell } ")" ;         (* no "?" and no range *)
+cell      = name ":" type [ "?" ] [ "=" expr ] [ "in" range ] [ string ] ;   (* not rows *)
 option    = expr ;                       (* a list, e.g. t.Col, gives its items *)
 rows      = "rows" name "(" column { "," column } ")" "=" list { "," list } ;
 table     = "table" name "=" select ;
 select    = table-name "[" column ":" expr { "," column ":" expr } "]" ;
-let       = "let" name "=" expr ;
+let       = "let" name [ ":" kind ] "=" expr ;
+add       = "add" name "(" name ":" [ kind "=" ] expr { "," name ":" [ kind "=" ] expr } ")" ;
+kind      = "length" | "angle" | "count" ;
 check     = "check" expr ":" template ;
 warn      = "warn" expr ":" template ;
 
@@ -96,10 +104,11 @@ compare   = sum { ( "<" | "<=" | ">" | ">=" | "==" | "!=" | "in" | "not" "in" ) 
 sum       = product { ( "+" | "-" ) product } ;
 product   = unary { ( "*" | "/" ) unary } ;
 unary     = "-" unary | postfix ;
-postfix   = primary { "." column | "[" [ expr ] ":" [ expr ] "]" } ;
+postfix   = primary { "." column | "[" expr "]" | "[" [ expr ] ":" [ expr ] "]" } ;
 primary   = select | table-name "." column | number | string | "none" | "true" | "false" | name | list
-          | function "(" [ expr { "," expr } ] ")" | "(" expr ")" ;
-list      = "[" [ expr { "," expr } ] "]" ;
+          | function "(" [ expr { "," expr } ] ")" | function "(" over ")" | "(" expr ")" ;
+list      = "[" [ expr { "," expr } ] "]" | "[" over "]" ;
+over      = expr "for" name "in" or-expr { "if" or-expr } { "for" name "in" or-expr { "if" or-expr } } ;
 
 table-name = name { "." name } ;
 name      = ( letter | "_" ) { letter | digit | "_" } ;       (* ASCII *)
@@ -109,8 +118,8 @@ string    = '"' { any character except '"' and end of line } '"' ;
 template  = string ;                     (* with placeholders, section 7 *)
 ```
 
-Function names, keywords and `none true false` are reserved. There is no index (`x[0]`), `%`, `**`,
-unary `+`, loop or definition of functions.
+Function names, keywords and `none true false` are reserved. There is no `%`, `**`, unary `+`, open
+loop or definition of functions. Inside `each` a name may end in `#` (section 6).
 
 The present reader is stricter about spaces than this grammar: exactly one after the keyword and
 after `:`, one on each side of `=` and before a message's `:`. It is laxer elsewhere, because it
@@ -148,7 +157,13 @@ TextError. `a < b < c` means `a < b and b < c`. `x in list` uses `==`; the right
 
 **Operators.** `+` adds numbers or joins two texts or two lists; `*`, `/`, `-` take numbers only.
 Division by zero and a non-finite result are TextErrors. `x[a:b]` cuts a text or list, zero-based,
-end excluded, negative from the end. `row.Col` is a cell, `table.Col` the list of a whole column.
+end excluded, negative from the end; `x[0]` is one entry of a list or one row of a table, and an entry
+that is not there is a TextError. The index of a table is a number written out, that of a list any
+expression. `row.Col` is a cell, `table.Col` the list of a whole column.
+
+**Over rows.** `cos(t.a) for t in taps if t.a > 0` gives one value per row, in square brackets a list,
+as the only argument of a function what it takes. `[t for t in taps if …]` is a table again, with the
+columns and numbers of `taps`. The name after `for` holds only there.
 
 **Selecting.** `f[DN: dn, PN: pn]` is the table of all rows in which every key matches, perhaps
 empty; `f[DN: dn].PN` is their column. Brackets on a table always select. A name of the document
@@ -157,7 +172,8 @@ hides an external table of the same name.
 **Functions.** `sin cos tan` (degrees), `atan` (gives degrees), `sqrt abs`, `min max` (several
 arguments or one non-empty list), `first`, `round(x)`, `round(x, n)`. `round` works on the binary
 value, ties to even: `round(2.5)` is 2, `round(3.5)` is 4, `round(2.675, 2)` is 2.67. Nothing else
-rounds implicitly; a format only affects the message.
+rounds implicitly; a format only affects the message. `floor(x)`, `len(list)`, `sum any all` over a
+list, `join(", ", list)` a text of its entries, `number("33")` the number in a text or `none`.
 
 ## 6. Statements, order and names
 
@@ -180,6 +196,28 @@ one space.
   intended use is refining a field: `let l = first(l, z.L)`. Repeating a `field`, or a `field` over
   a `let`, runs today but has no use.
 
+- `let name: angle = …` states the kind of the value for the host. It computes and checks nothing.
+
+**Tables as input.** `field taps: rows(angle: angle "Angle", depth: length?) "Taps"` takes a list of
+rows: maps from column to value, lists in the order of the columns, or text, `0 / 15; 90` or the same
+list as JSON. Each cell is validated like a field, with "row n" in the message. Every row gets its
+number as the column `nr`, from 1; an `nr` in the input is ignored.
+
+**add** appends a row to a table; the first `add` makes it. It numbers the rows as `nr`
+too. A column missing in a row is `none`. A placeholder in a text cell is filled in. A table
+from `rows` or outside cannot be extended; one from a `field` can, and the new cells are not checked
+against its columns.
+
+**each** `x in …` runs its statements once per row of a table, entry of a list, or whole number of
+`1..n` (both ends). **when** `cond` runs its statements if the condition is true. They nest.
+
+- Inside: `let add check warn each when`. An interpreter may accept others (*today*: all); a text must
+  not use them.
+- A `let` inside `each` holds for that pass only; afterwards its name is what it was before. A `let`
+  inside `when` stays. A table made by `add` stays in both, and exists, empty, if no pass adds a row.
+- `#` right after a name is the number of the pass: `nr` of the row (also of a selected one), the number
+  counted, else the position. `hole_#` is `hole_1`, `hole_2`, …. In a nested `each` it is the inner one's.
+
 ## 7. Constraints and messages
 
 | Rule | Written as | When violated |
@@ -198,8 +236,8 @@ cause to effect.
 
 A `count` must be whole. Without a range any of the three may be 0 or negative.
 
-Placeholders: `{name}`, `{name:g}` (shortest, no trailing zeros), `{name:f}`, `{name:.1f}`. Only a
-plain name; any other brace is a TextError. Unknown names, lists and a number format on text or `none`
+Placeholders: `{name}` or a cell `{row.Col}`, `{name:g}` (shortest, no trailing zeros), `{name:f}`, `{name:.1f}`. Only a
+name or a cell; any other brace is a TextError. Unknown names, lists and a number format on text or `none`
 are TextErrors, found only when the message is needed. Always give numbers a format. Decimal sign is
 the point.
 
@@ -207,12 +245,14 @@ the point.
 
 A text is data from an untrusted author. An interpreter never hands it to an evaluator of its host
 language and reaches no host object by attribute or call (`.` selects columns only). It terminates:
-no loops, recursion or user functions, every statement runs once. Any malformed text or input is a
+`each` and `for` go over what is already there, there is no open loop, recursion or user function, and
+all work of a resolve is counted against one limit. It is counted, not timed, so a text runs
+everywhere or nowhere. Any malformed text or input is a
 TextError or Refusal, never a crash.
 
 | Limit | Value |
 |---|---|
-| lines per document / characters per statement | 400 / 20 000 |
+| lines per document / characters per statement | 600 / 20 000 |
 | text or list made by `+` | 5 000 |
 | list nesting | 2 |
 | values of one choice | 500 |
@@ -221,6 +261,9 @@ TextError or Refusal, never a crash.
 | digits of `round` | -12 … 12 |
 | steps of one expression (nodes, plus entries and characters handled) | 100 000 |
 | length of a finished message | 5 000 |
+| rows of an input or of `add`, numbers of `from..to` | 200 |
+| statements run in all | 20 000 |
+| work of one resolve (statements, passes, steps of expressions; about 1 per microsecond) | 600 000 |
 
 ## 9. Proposed
 
@@ -235,19 +278,18 @@ result's `ignored`. `check` and `warn` take `when` too.
 
 - Option labels: `choice("cu": "Copper", "al": "Aluminium")`; the value is stored and compared, the
   label only shown.
-- Text from values: `let spec = text("Ø{d:g} x {l:g}")` applies section 7's placeholders; without it
-  a designation cannot contain a number.
+- Text from values: `let spec = text("Ø{d:g} x {l:g}")` applies section 7's placeholders. Today only
+  `join` and a text cell of `add` turn a number into text.
 - Limits: `limit min_wall = 2 in 0.1..20 "Least wall (mm)"`, a value the operator may change, not
   the person filling in the part.
-- Functions `floor ceil asin acos atan2` and `pi`, as in Partdown.
+- Functions `ceil asin acos atan2` and `pi`, as in Partdown.
 
 **9.5 Strict reading.** A parser of its own for section 4 with free spacing; before running, unknown
 names, functions and placeholders are reported in every branch, also those not taken; reserved
 names, a second `field` of a name, `let` before a `field` of that name and duplicate columns are
 TextErrors; booleans are not numbers.
 
-**9.6 Tighter bounds.** Numbers binary64 throughout; 64 nesting levels; one budget of steps for a
-whole resolve instead of one per expression.
+**9.6 Tighter bounds.** Numbers binary64 throughout; 64 nesting levels.
 
 **9.7 Results for programs.** Errors carry `kind`, `code` (`required`, `range`, `option`, `check`,
 `syntax`, `name`, `type`, `limit`), `line`, `field` and `message`, so a host can translate and place

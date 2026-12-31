@@ -1,0 +1,5 @@
+// today | {} | error 5
+each i in 1..3 {
+  let a = i
+}
+let b = a

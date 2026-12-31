@@ -1,0 +1,8 @@
+// today | {} | ok {"a": 7}
+let a = 1
+when a < 5 {
+  let a = 7
+}
+when a < 5 {
+  let a = 9
+}

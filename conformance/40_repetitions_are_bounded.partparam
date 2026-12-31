@@ -1,0 +1,6 @@
+// today | {} | error 4
+each i in 1..200 {
+  each j in 1..200 {
+    let a = i * j
+  }
+}

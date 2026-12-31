@@ -114,8 +114,8 @@ def test_fields_follow_the_inputs():
 
 @pytest.mark.parametrize("zeile, meldung", [
     ("field q: text in 1..2", "Bereich"), ("field q: length in ..", "Bereich"),
-    ('field q: length in "a"..3', "zu lesen"), ("let a = f[1:2]", "sucht"),
-    ("let a = f[DN: 50, DN: 50]", "sucht"), ("let a = f[0]", "sucht"),
+    ('field q: length in "a"..3', "zu lesen"), ("let a = f[dn:2]", "Spalte"),
+    ("let a = f[DN: 50, DN: 50]", "sucht"), ("let a = f[dn]", "sucht"),
     ('let a = f[DN: "50"]', "nicht suchen"), ("let a = f[X: 1]", "Spalte"),
     ("field q: length in w..3", None), ("let a = [f.DN, f[DN: 50].K]", None),
 ])
@@ -147,7 +147,8 @@ def test_a_mangled_text_never_crashes():
 def test_only_the_standard_library():
     quelle = pathlib.Path(partparam.__file__).read_text(encoding="utf-8")
     assert set(re.findall(r"^(?:import|from) (\w+)", quelle, re.M)) == {
-        "__future__", "ast", "math", "operator", "re"}
+        "__future__", "ast", "contextvars", "functools", "json", "math",
+        "operator", "re"}
 
 
 def test_a_block_of_a_larger_text():
@@ -169,6 +170,10 @@ LARGE = "rows m (A) = " + ",".join(["[1]"] * 4500)
     LARGE + "\nlet b = " + " == ".join(["m.A"] * 4900),
     LARGE + "\nfield b: choice(" + ",".join(["m.A"] * 4900) + ") = 1",
     "let a = \"" + "x" * 4000 + "\"\ncheck false : \"" + "{a}" * 6000 + "\"",
+    "each i in 1..200 {\n" * 5 + "}\n" * 5,
+    "each i in 1..200 {\neach j in 1..200 {\nlet a = 1\n}\n}",
+    "let t = [1, 2, 3, 4, 5, 6, 7, 8, 9]\nlet a = len([1 "
+    + "for x in t " * 9 + "])",
     "let a = " + "-" * 15000 + "1", "let a = " + "9" * 5000,
 ])
 def test_no_text_keeps_the_machine_busy(text):

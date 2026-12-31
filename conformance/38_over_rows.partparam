@@ -1,0 +1,6 @@
+// today | {} | ok {"deepest": 20, "names": "0, 90", "all_ok": true, "s": 32}
+rows t (Angle, Depth) = [0, 12], [90, 20]
+let deepest = max(r.Depth for r in t)
+let names = join(", ", [r.Angle for r in t])
+let all_ok = all(r.Depth > 5 for r in t)
+let s = sum(t.Depth)

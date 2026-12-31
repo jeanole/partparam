@@ -142,10 +142,14 @@ assert series["options"] == ["heavy"]
 | an input with a default and a range | `field b: length = 6 in 2..20 "Collar (mm)"` | [Fields](docs/reference.md#field) |
 | an input that may stay empty | `field l: length? "Length (mm)"` | [Optional](docs/reference.md#optional-fields) |
 | a choice from a table | `field dn: choice(sizes.DN) = 20` | [Choices](docs/reference.md#choices) |
+| a table as an input, any number of rows | `field taps: rows(angle: angle, depth: length?)` | [Tables as an input](docs/reference.md#tables-as-an-input) |
 | a choice that depends on another | `field series: choice(sizes[DN: dn].Series)` | [Dependent](docs/reference.md#choices-that-depend-on-another-field) |
 | a table | `rows sizes (DN, Bore) = [20, 20], [25, 25]` | [Tables](docs/reference.md#rows) |
 | one row of it | `table row = sizes[DN: dn]` | [Lookup](docs/reference.md#table) |
 | a formula, a condition | `let c = outer + (8 if dn < 32 else 12)` | [Formulas](docs/reference.md#let) |
+| something once per row, or only sometimes | `each t in taps { … }`, `when n > 2 { … }` | [Blocks](docs/reference.md#each-when-and-add) |
+| a new table, row by row | `add bores (x: r * cos(t.angle))` | [Blocks](docs/reference.md#each-when-and-add) |
+| a value over all rows | `max(b.depth for b in bores)` | [Expressions](docs/reference.md#expressions) |
 | a rule that refuses | `check b < l / 2 : "Collar of {b:g} mm is too thick."` | [Rules](docs/reference.md#check-and-warn) |
 | a rule that only warns | `warn wall >= 4 : "Thin wall."` | [Rules](docs/reference.md#check-and-warn) |
 
@@ -165,15 +169,18 @@ values are for, so any program that takes numbers by name can use them.
 
 ## Where it stands
 
-Early draft, version 0.1. The language may still change.
+Early draft, version 0.2. The language may still change.
 
-- **Works:** everything in the table above. `conformance/` holds 30 cases an
+- **Works:** everything in the table above. `conformance/` holds 44 cases an
   interpreter has to meet.
 - **Specified, not built:** fields that appear only under a condition, labels for
-  options, text made from values, a stricter reader. [`SPEC.md`](SPEC.md) lists
+  options, free text made from values, a stricter reader. [`SPEC.md`](SPEC.md) lists
   them in section 9.
-- **What it does not do:** draw or build anything, read units (`6 mm`), loop,
-  or define functions.
+- **New in 0.2:** tables as an input, `each`, `when` and `add`, values over rows,
+  and one limit on the work of a whole text. Texts for 0.1 give the same values.
+- **What it does not do:** draw or build anything, read units (`6 mm`), loop
+  without end, or define functions. A table does not get into a Partdown part yet
+  ([why](docs/open-questions.md#8-how-do-rows-get-into-the-part)).
 - **German inside:** the interpreter, `partparam.py`, has German names and
   messages. `partparam_en.py` and the command put English ones over it. The
   language itself is English.

@@ -1,0 +1,2 @@
+// today | {"taps": "1 / 2"} | refuse "row 1"
+field taps: rows(angle: angle) "Taps"

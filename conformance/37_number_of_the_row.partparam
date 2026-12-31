@@ -1,0 +1,11 @@
+// today | {} | ok {"z": [20, 30]}
+// "#" is the number of the row, also in a selection
+each i in 1..3 {
+  add t (z: i * 10)
+}
+each r in [x for x in t if x.nr > 1] {
+  let h_# = r.z
+  check r.nr != 2 or h_2 == 20 : "the second"
+  add u (z: h_#)
+}
+let z = u.z

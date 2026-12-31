@@ -1,0 +1,10 @@
+// today | {} | error 6
+// no statement runs, and still it ends
+each i in 1..200 {
+  each j in 1..200 {
+    each k in 1..200 {
+      each l in 1..200 {
+      }
+    }
+  }
+}

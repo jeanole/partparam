@@ -1,0 +1,5 @@
+// today | {"taps": "5; 40"} | refuse "Tap 2 is 40 mm deep."
+field taps: rows(depth: length) "Taps"
+each t in taps {
+  check t.depth < 30 : "Tap {t.nr} is {t.depth:g} mm deep."
+}

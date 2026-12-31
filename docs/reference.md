@@ -14,7 +14,7 @@ The examples say in comments what comes out, and the tests hold them to it:
 | `// error: …` | the text itself is wrong |
 
 Contents: [A text](#a-text) · [field](#field) · [rows](#rows) · [table](#table) ·
-[let](#let) · [Expressions](#expressions) · [check and warn](#check-and-warn) ·
+[let](#let) · [each, when and add](#each-when-and-add) · [Expressions](#expressions) · [check and warn](#check-and-warn) ·
 [Into Partdown](#into-partdown) · [Command line](#command-line) ·
 [Python](#python)
 
@@ -55,6 +55,7 @@ the name.
 | `count` | a whole number |
 | `text` | a text |
 | `choice(…)` | one of the values in the brackets |
+| `rows(…)` | a table, one row per hole, bend or whatever the part has several of |
 
 A field without a default must be given:
 
@@ -129,6 +130,29 @@ field series: choice(sizes[DN: dn].Series) = "heavy" "Series"
 // refused: Series: 'light' is not offered. Choose from heavy.
 ```
 
+### Tables as an input
+
+For what a part has a different number of each time. The columns are written like
+fields. On the command line and in a form the rows are typed with `;` between
+rows and `/` between cells; in Python they are a list of `dict`. Every row
+knows its number, `nr`.
+
+```partparam
+// with taps = "0 / 15; 90"
+field taps: rows(angle: angle "Angle (deg)", depth: length? "Depth (mm)") "Taps"
+let n = len(taps)                             // -> 2
+let second = taps[1].angle                    // -> 90
+let depth = first(taps[1].depth, 12)          // -> 12
+```
+
+```partparam
+// with taps = "0; x"
+field taps: rows(angle: angle "Angle (deg)") "Taps"
+// refused: Taps, row 2, Angle (deg): 'x' does not fit.
+```
+
+A default is a list of rows: `field taps: rows(angle: angle) = [[0], [90]]`.
+
 ## rows
 
 A table in the text. The column names stand in round brackets, each row in
@@ -187,6 +211,55 @@ table row = sizes[DN: 20]
 let l = first(l, row.L)                       // -> 25
 ```
 
+A host may want to know what kind of number it is: `let w: angle = 360 / n`. This
+computes and checks nothing.
+
+## each, when and add
+
+`each` repeats the statements in its braces: per row of a table, per entry of a
+list, or for `1..n`. `when` runs them only if its condition holds. `add` appends
+a row to a new table. Together they turn what was asked for into what is made:
+
+```partparam
+// with taps = "0 / 15; 90; 200 / 20"
+field taps: rows(angle: angle "Angle (deg)", depth: length? "Depth (mm)") "Taps"
+let r = 40
+each t in taps {
+  check t.depth == none or t.depth < 30 : "Tap {t.nr} is too deep: {t.depth:g} mm."
+  add bores (x: round(r * cos(t.angle), 2), depth: first(t.depth, 12))
+}
+when len(bores) > 2 {
+  warn r >= 50 : "{r} mm is small for that many bores."
+}
+let xs = bores.x                              // -> [40, 0, -37.59]
+let deepest = max(b.depth for b in bores)     // -> 20
+// warning: 40 mm is small for that many bores.
+```
+
+- A `let` inside `each` holds for that pass only. What should stay goes into a
+  table with `add`. A `let` inside `when` stays.
+- `add` also numbers its rows as `nr`. A column a row does not have is `none`.
+- The opening `{` ends its line, the closing `}` has a line of its own.
+- `#` after a name is the number of the pass: `hole_#` is `hole_1`, `hole_2`, …
+
+```partparam
+each i in 1..3 {
+  let hole_# = i * 10
+  add holes (z: hole_#)
+}
+let z = holes.z                               // -> [10, 20, 30]
+```
+
+Repetitions are limited: 200 rows, and a fixed amount of work for a whole text.
+There is no loop that could go on for ever.
+
+```partparam
+each i in 1..1000 {
+  add holes (z: i)
+}
+// error: Line 1: counting is from..to in whole numbers, at most 200
+```
+
 ## Expressions
 
 | | |
@@ -198,10 +271,14 @@ let l = first(l, row.L)                       // -> 25
 | Membership | `x in [1, 2]`, `x not in t.Col` |
 | Values | `3`, `0.5`, `"text"`, `[1, 2]`, `true`, `false`, `none` |
 | Angles in degrees | `sin cos tan atan` |
-| Numbers | `sqrt abs min max round(x) round(x, digits)` |
+| Numbers | `sqrt abs min max floor round(x) round(x, digits)` |
+| Lists and rows | `x[0]`, `x[-1]`, `x[1:3]`, `len sum any all min max` |
+| A value per row | `max(b.depth for b in bores if b.depth > 5)`, `[b.x for b in bores]` |
+| Text of a list, number in a text | `join(", ", list)`, `number("33")` |
 | Missing values | `first(a, b, …)` |
 
-There are no loops, no functions of your own and no single index such as `x[0]`.
+There are no functions of your own, and nothing repeats except over rows, a list
+or `1..n`.
 `round` rounds a half to the even neighbour.
 
 ```partparam
@@ -211,6 +288,16 @@ let c = round(7.126, 2)                       // -> 7.13
 let d = max(4, sqrt(25))                      // -> 5
 let e = "M" + "8"                             // -> "M8"
 let f = 1 == "1"                              // -> false
+```
+
+```partparam
+rows bores (Angle, Depth) = [0, 12], [90, 20]
+let deepest = max(b.Depth for b in bores)     // -> 20
+let deep = [b for b in bores if b.Depth > 15] // -> 1 rows
+let angle = deep[0].Angle                     // -> 90
+let angles = join(", ", bores.Angle)          // -> "0, 90"
+let a = number("33")                          // -> 33
+let b = number("middle")                      // -> none
 ```
 
 Computing with `none` is an error, so test for it first:
@@ -245,7 +332,7 @@ warn wall >= 4 : "The wall is only {wall:.1f} mm."
 // warning: The wall is only 3.5 mm.
 ```
 
-In a message `{name}` is the value as it is, `{name:g}` a number without
+In a message `{name}` is the value as it is, `{b.depth}` a cell of a row, `{name:g}` a number without
 trailing zeros and `{name:.1f}` one with a fixed number of decimals.
 
 A rule for one case only starts with the opposite of the case:
@@ -301,11 +388,12 @@ own may know more.
 
 | | Partdown | PartParam |
 | --- | --- | --- |
-| Inputs | `param`: length, angle, count, ratio, with a default | `field`: length, angle, count, text, choice; may be required or optional |
+| Inputs | `param`: length, angle, count, ratio, with a default | `field`: length, angle, count, text, choice, a table; may be required or optional |
 | Range | `in low..high`, both ends; an end may use an earlier `param` | one end is enough; an end may be excluded |
 | Computed values | `let`, `formula` | `let` |
 | Lists | `sizes[0]`; the index is a literal, so an input cannot select an entry | lookup by any column |
-| Conditions | none found | `a if test else b`, `and`, `or`, `not` |
+| Conditions | none found | `a if test else b`, `and`, `or`, `not`, `when` |
+| Repeating | patterns of a feature | `each` over rows or `1..n` |
 | Rules | `check` on the finished body (`size.x`, `min_wall`) and on assemblies (`clearance`, `no_collisions`) | `check` and `warn` between any values, with a message |
 
 If `param`, a range and `let` are enough for your part, you do not need PartParam.
@@ -392,4 +480,5 @@ except TextError as e:
 ```
 
 `Refusal` and `TextError` are both a `PartParamError`. A field with a range also
-has the key `range`: `min`, `max`, `min_excluded`, `max_excluded`.
+has the key `range`: `min`, `max`, `min_excluded`, `max_excluded`. A field
+`rows(…)` has `columns`, each described like a field.

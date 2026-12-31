@@ -32,8 +32,8 @@ so that there is something to disagree with.
 
 ## 5. Text made from values
 
-- *Today:* a designation such as `Sleeve 25 x 35` cannot be computed; numbers do
-  not turn into text.
+- *Today:* a designation such as `Sleeve 25 x 35` needs a detour, `join(" x ",
+  [dn, l])`; numbers do not turn into text by themselves.
 - *Proposed:* `let spec = text("Sleeve {dn} x {l:g}")`.
 - *Question:* who reads it? A Partdown parameter cannot be a text.
 
@@ -48,3 +48,24 @@ so that there is something to disagree with.
 
 - *Today:* a text does not say for which version it was written.
 - *Proposed:* a first line `partparam 1`, as Partdown has `partdown 2`.
+
+## 8. How do rows get into the part?
+
+`each` and `add` give a table of holes, but a Partdown `param` is one number and
+Partdown has no loop over a table.
+
+- *Today:* `--for` refuses a table. The application PartParam comes from writes the
+  repeated lines into the Partdown file before it builds it.
+- *Alternative:* `--for` could hand over `bores_1_x`, `bores_2_x`, …, for a part with a
+  fixed number of holes.
+- *Question:* or should Partdown learn to repeat?
+
+## 9. Two kinds of rules
+
+Some rules hold for every such part ("the wall is at least 2 mm"), others only
+help to choose a size ("our workshop takes 33 mm at this width").
+
+- *Today:* both are `check` and `warn` in one text. Nothing keeps you from writing two
+  texts, one that proposes the inputs of the other.
+- *Alternative:* two blocks, `check { … }` and `build { … }`. The application PartParam
+  comes from tries this. A finished part then keeps its numbers and the first kind only.

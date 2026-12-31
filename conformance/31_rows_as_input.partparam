@@ -1,0 +1,6 @@
+// today | {"taps": "0 / 15; 90"} | ok {"n": 2, "a": 15, "b": 12, "last": 90}
+field taps: rows(angle: angle "Angle", depth: length?) "Taps"
+let n = len(taps)
+let a = first(taps[0].depth, 12)
+let b = first(taps[1].depth, 12)
+let last = taps[-1].angle
