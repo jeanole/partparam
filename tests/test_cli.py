@@ -116,4 +116,5 @@ def test_tables_and_errors(capsys, tmp_path):
     bad.write_text("let a = 1\nlet b = c\n")
     code, out, _ = run(capsys, str(bad), "--json")
     assert (code, json.loads(out)["error"]) == (1, {
-        "kind": "text", "line": 2, "message": "Line 2: 'c' is not known"})
+        "kind": "text", "code": "name", "line": 2, "field": None,
+        "message": "Line 2: 'c' is not known"})

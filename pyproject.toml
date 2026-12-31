@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "partparam"
-version = "0.2.0"
+version = "0.3.0"
 description = "Inputs, tables and rules of a parametric part, as text"
 requires-python = ">=3.11"
 license = "Apache-2.0"
@@ -19,7 +19,7 @@ partparam = "partparam_cli:main"
 Repository = "https://github.com/jeanole/partparam"
 
 [tool.setuptools]
-py-modules = ["partparam", "partparam_en", "partparam_cli"]
+py-modules = ["partparam", "partparam_cli"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

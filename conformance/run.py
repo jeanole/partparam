@@ -23,7 +23,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 def one(path):
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(HERE.parent))
-    import partparam_en as t               # the adapter to an implementation
+    import partparam as t                  # the adapter to an implementation
 
     tables = json.loads((HERE / "tables.json").read_text())
 

@@ -13,7 +13,7 @@ import math
 import re
 import sys
 
-import partparam_en as pp
+import partparam as pp
 
 # Printed by --for instead of options when there are no values. No program
 # knows it, so "partup build x $(partparam ...)" fails instead of building
@@ -162,9 +162,9 @@ def command(argv: list) -> int:
             pp.PartParamError) as e:
         if a.json:
             print(json.dumps({"error": {
-                "kind": "refusal" if isinstance(e, pp.Refusal) else
-                        "text" if isinstance(e, pp.TextError) else "file",
-                "line": getattr(e, "line", None), "message": str(e)}},
+                "kind": getattr(e, "kind", "file"),
+                **{k: getattr(e, k, None) for k in ("code", "line", "field")},
+                "message": str(e)}},
                 ensure_ascii=False))
         elif a.part:
             print(REFUSED)

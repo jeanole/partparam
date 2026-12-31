@@ -1,14 +1,19 @@
-"""PartParam: aus Eingaben und Tabellen werden Werte.
+"""PartParam: inputs and tables become values.
 
-Felder, Tabellen, Formeln und Regeln eines parametrischen Bauteils als
-Text. Diese Schicht weiß nichts von Form und Zeichnung; ihr Ergebnis sind
-Namen mit Werten, mit denen andere rechnen (Partdown die Form, PartDim die
-Bemaßung). :func:`auswerten` rechnet einen Text aus, :func:`felder` nennt
-seine Eingaben.
+Fields, tables, formulas and rules of a parametric part, as text. This layer
+knows nothing of shape and drawing; its result are names with values for
+others to compute with. :func:`resolve` runs a text, :func:`fields` names its
+inputs::
 
-Ausdrücke werden mit :mod:`ast` zerlegt und Knoten für Knoten gerechnet --
-nie ``eval``: ein Text kann rechnen und auswählen, aber nichts aufrufen, was
-nicht in :data:`FUNKTIONEN` steht.
+    values, warnings = resolve(text, {"dn": 25})
+    inputs = fields(text)
+
+Expressions are taken apart with :mod:`ast` and computed node by node, never
+with ``eval``: a text can compute and select, but calls nothing that is not in
+:data:`FUNCTIONS`.
+
+A program that has statements of its own beside these uses the same pieces
+one by one; SPEC.md, section 2, lists them.
 """
 from __future__ import annotations
 
@@ -20,124 +25,287 @@ import operator
 import re
 from contextvars import ContextVar
 
-MAX_ZEILEN = 600
-MAX_ZEICHEN = 20000         # je Anweisung
-KURZ = 200                  # Zeichen: so lange Ausdrücke bleiben zerlegt
-MAX_LISTE = 20_000          # Einträge samt Unterlisten, Zeichen
-MAX_LAENGE = 5000           # eines Textes, einer Liste
-MAX_WAHL = 500
-MAX_ZAHL = 1e15
-MAX_SCHRITTE = 100_000      # je Ausdruck: Knoten und bewegte Werte
-MAX_MASS = 100_000.0        # mm
-MAX_REIHEN = 200            # eines Feldes ``rows(…)``
-MAX_LAEUFE = 20_000         # Anweisungen in allen ``each`` zusammen
-MAX_ARBEIT = 600_000        # alles zusammen, siehe arbeit()
+MAX_LINES = 600
+MAX_CHARS = 20000           # of one statement
+SHORT = 200                 # characters: up to here an expression stays parsed
+MAX_LIST = 20_000           # entries with those of sublists, characters
+MAX_LENGTH = 5000           # of a text, of a list
+MAX_OPTIONS = 500
+MAX_NUMBER = 1e15
+MAX_STEPS = 100_000         # of one expression: nodes and values moved
+MAX_ROWS = 200              # of a field ``rows(...)``
+MAX_RUNS = 20_000           # statements in all ``each`` together
+MAX_WORK = 600_000          # everything together, see work()
 
-ARTEN = ("length", "angle", "count", "text", "choice", "rows")
-
-
-class TeilFehler(ValueError):
-    """Eine Absage: die Eingaben passen nicht (``check``)."""
+TYPES = ("length", "angle", "count", "text", "choice", "rows")
 
 
-class FeldFehlt(TeilFehler):
-    """Eine Eingabe ohne Vorgabe blieb leer."""
+# --------------------------------------------------------------- messages
 
 
-class TextFehler(TeilFehler):
-    """Der Text selbst ist falsch; nennt seine Zeile."""
+def _short(x) -> str:
+    return f"{x:.10g}" if isinstance(x, float) else str(x)[:40]
 
 
-# ------------------------------------------------- wie viel gerechnet wird
+def _say_option(p: dict) -> str:
+    offered = ", ".join(map(_short, p["options"][:12]))
+    if len(p["options"]) > 12:
+        offered += ", …"
+    return f"{p['label']}: '{p['value']}' is not offered. " + (
+        f"Choose from {offered}." if offered else "Nothing is.")
 
 
-class ZuViel(TextFehler):
-    """Der Text rechnet zusammen zu viel."""
+def _say_range(p: dict) -> str:
+    allowed = " and ".join(
+        f"{word} {x:.10g}" for x, word in (
+            (p["min"], "more than" if p["min_excluded"] else "at least"),
+            (p["max"], "less than" if p["max_excluded"] else "at most"))
+        if x is not None)
+    return (f"{p['label']}: {p['value']:.10g} is not possible, allowed is "
+            f"{allowed}.")
 
 
-class _Zaehler:
+# code -> what it says: a format string over the error's ``params``, or a
+# function of them. For another language say() takes a table of its own; a
+# program that speaks only that one puts its texts in here.
+MESSAGES = {
+    # not codes: how a message names its line, and a cell of a field rows(...)
+    "line": "Line {line}: {message}",
+    "cell": "{label}, row {row}, {column_label}",
+    # the inputs do not fit (Refusal); also "check", with the author's words
+    "required": "{label} is missing.",
+    "option": _say_option,
+    "value": "{label}: {value!r} does not fit.",
+    "range": _say_range,
+    "rows_text": "{label}: cannot read the list.",
+    "rows": "{label}: these are no rows (at most {limit}).",
+    "row": lambda p: (f"{p['label']}, row {p['row']}: expected are "
+                      + " / ".join(p["columns"])),
+    "unknown_input": lambda p: "Unknown inputs: " + ", ".join(p["names"]),
+    # the text is wrong (TextError): its lines and blocks
+    "text_long": "The text has more than {limit} lines.",
+    "statement_long": "more than {limit} characters",
+    "statement_open": "the statement does not end",
+    "after_end": "after the end of the part",
+    "block_expected": "expected a block, 'param {{'",
+    "part_open": "The part lacks a closing brace.",
+    "block_open": "A block lacks its closing brace.",
+    "statement": "'{word}' is not a statement",
+    "syntax": "cannot read '{text}'",
+    "two_when": "more than one 'when'",
+    "each": "'each ... in' goes over rows, a list or 1..n",
+    "each_count": "counting is from..to in whole numbers, at most {limit}",
+    "repetitions": "too many repetitions",
+    "work": "the text computes too much: too many repetitions, also nested "
+            "ones",
+    # tables
+    "table": "no table '{name}'",
+    "table_expected": "'{text}' is not a table",
+    "table_unreadable": "cannot read the table '{name}' ({reason})",
+    "table_add": "'{name}' is not a table made by add",
+    "table_full": "'{name}' has at most {limit} rows",
+    "table_row": "row {row} of '{name}' does not have {count} values",
+    "column": "the table has no column '{column}'",
+    "key": "cannot look for {value!r} in the column '{column}'",
+    "select": "a row is selected by table[Column: value, ...]",
+    # expressions
+    "name": "'{name}' is not known",
+    "expression": "'{text}' is not an expression",
+    "not_allowed": "not allowed in an expression",
+    "comparison": "this comparison is not allowed",
+    "compute": "cannot compute '{text}' ({reason})",
+    "for": "'for ... in' goes over rows or a list",
+    "entry": "there is no entry {index}",
+    "list_nested": "a list is nested too deeply",
+    "expression_long": "the expression takes too long",
+    "number": "not a finite number up to 1e15",
+    # why something cannot be computed: ``reason_code`` of "compute"
+    "times_text": "text cannot be multiplied",
+    "too_long": "too long",
+    "digits": "at most 12 digits",
+    # the messages of check and warn
+    "placeholder": "'{text}' is not a placeholder: {{name}}, {{name:g}} or "
+                   "{{name:.1f}}",
+    "placeholder_value": "'{name}' is not a single value",
+    "placeholder_format": "'{text}' does not fit the value",
+    "message_long": "the message is too long",
+    # fields
+    "type": "'{type}' is not a type: length, angle, count, text, "
+            "choice(...) or rows(...)",
+    "rows_nested": "a row has no rows in it",
+    "range_type": "only length, angle and count take a range",
+    "range_form": "a range is 'in 50..150', 'in >0..' or 'in ..150', made of "
+                  "numbers",
+    "choice_long": "the choice is too long",
+    "choice_values": "a choice consists of numbers and texts",
+    "choice_full": "a choice has at most {limit} values",
+}
+
+
+def _say(code: str, params: dict, messages: dict) -> str:
+    p = params
+    if "column_label" in p:
+        p = {**p, "label": messages["cell"].format(**p)}
+    if p.get("reason_code"):
+        p = {**p, "reason": messages[p["reason_code"]]}
+    text = messages[code]
+    return text(p) if callable(text) else text.format(**p)
+
+
+def say(error: "PartParamError", messages: dict) -> str:
+    """``str(error)`` in the words of ``messages``, a table like
+    :data:`MESSAGES`. What has no code there, as the author's own message of a
+    ``check``, stays as it is."""
+    out = _say(error.code, error.params, messages) \
+        if error.code in messages else error.message
+    return out if error.line is None else messages["line"].format(
+        line=error.line, message=out)
+
+
+class PartParamError(ValueError):
+    """No values: see its two kinds.
+
+    ``code`` says what is wrong and stays the same whatever the words are,
+    ``params`` are the values in the message, ``line`` is the line a wrong
+    text names, ``field`` the input a refusal is about; each may be ``None``.
+    ``message`` is ``str(error)`` without the line.
+    """
+
+    kind = None
+
+    def __init__(self, message: str | None = None, *, code=None, line=None,
+                 field=None, **params):
+        super().__init__(_say(code, params, MESSAGES) if message is None
+                         else message)
+        self.code, self.params = code, params
+        self.line, self.field = line, field
+
+    @property
+    def message(self) -> str:
+        return str(self.args[0])
+
+    def __str__(self) -> str:
+        return self.message if self.line is None else MESSAGES[
+            "line"].format(line=self.line, message=self.message)
+
+    def at(self, line: int) -> "PartParamError":
+        """This error, on ``line`` unless it already has one."""
+        self.line = line if self.line is None else self.line
+        return self
+
+
+class Refusal(PartParamError):
+    """The text is sound, these inputs do not fit."""
+
+    kind = "refusal"
+
+
+class Missing(Refusal):
+    """An input without a default was left empty."""
+
+
+class TextError(PartParamError):
+    """The text itself is wrong."""
+
+    kind = "text"
+
+
+class TooMuchWork(TextError):
+    """All the text computes together is too much."""
+
+
+class _Cannot(ValueError):
+    """A function or operator that refuses its values."""
+
+    def __init__(self, code: str):
+        super().__init__(MESSAGES[code])
+        self.code = code
+
+
+# ------------------------------------------------------ how much is computed
+
+
+class _Counter:
     def __init__(self):
-        self.getan, self.zeile, self.fehler = 0, 0, None
+        self.done, self.line, self.error = 0, 0, None
 
 
-_ZAEHLER: ContextVar[_Zaehler | None] = ContextVar("arbeit", default=None)
+_COUNTER: ContextVar[_Counter | None] = ContextVar("work", default=None)
 
 
-def arbeit(n: float, zeile: int | None = None) -> None:
-    """``n`` Einheiten Arbeit (etwa Mikrosekunden, aber gezählt und nicht
-    gemessen: derselbe Text geht überall oder nirgends). Gezählt wird alles,
-    was sich wiederholen lässt -- jeder Lauf eines ``each``, auch ein
-    leerer, jede Anweisung, jeder Schritt eines Ausdrucks --, über alle
-    Schichten zusammen. ``zeile`` ist die, die es gerade tut."""
-    z = _ZAEHLER.get()
-    if z is None:
+def work(n: float, line: int | None = None) -> None:
+    """``n`` units of work (about microseconds, but counted and not timed: the
+    same text runs everywhere or nowhere). Everything that can be repeated
+    counts -- each pass of an ``each``, also an empty one, each statement, each
+    step of an expression --, over all layers together. ``line`` is the one
+    doing it."""
+    c = _COUNTER.get()
+    if c is None:
         return
-    if zeile:
-        z.zeile = zeile
-    z.getan += n
-    if z.getan > MAX_ARBEIT:
-        z.fehler = z.fehler or ZuViel(
-            (f"Zeile {z.zeile}: " if z.zeile else "") + "der Text rechnet "
-            "zu viel – zu viele Wiederholungen, auch ineinander")
-        raise z.fehler
+    if line:
+        c.line = line
+    c.done += n
+    if c.done > MAX_WORK:
+        c.error = c.error or TooMuchWork(code="work", line=c.line or None)
+        raise c.error
 
 
-def begrenzt(f):
-    """``f`` und was es aufruft teilen sich :data:`MAX_ARBEIT`. Ist sie
-    verbraucht, ist das die Absage, was auch immer sie unterwegs fing."""
+def limited(f):
+    """``f`` and all it calls share :data:`MAX_WORK`. Once that is used up it
+    is the error, whatever caught it on the way."""
     @functools.wraps(f)
     def g(*a, **k):
-        if _ZAEHLER.get() is not None:
+        if _COUNTER.get() is not None:
             return f(*a, **k)
-        z = _Zaehler()
-        marke = _ZAEHLER.set(z)
+        c = _Counter()
+        token = _COUNTER.set(c)
         try:
             out = f(*a, **k)
-        except TeilFehler:
-            if z.fehler is None:
+        except PartParamError:
+            if c.error is None:
                 raise
         finally:
-            _ZAEHLER.reset(marke)
-        if z.fehler is not None:
-            raise ZuViel(str(z.fehler)) from None
+            _COUNTER.reset(token)
+        if c.error is not None:
+            raise TooMuchWork(code="work", line=c.error.line) from None
         return out
     return g
 
 
-class Tabelle(list):
-    """Zeilen (``dict``) mit ihren Spalten -- die kennt sie auch leer."""
+class Table(list):
+    """Rows (``dict``) with their columns, known also when there is no row."""
 
-    def __init__(self, zeilen, spalten=None, arten=None):
-        super().__init__(zeilen)
-        self.arten = arten or {}    # Spalte -> length, angle, count …
-        self.spalten = list(self[0] if spalten is None and self
-                            else spalten or ())
+    def __init__(self, rows, columns=None, kinds=None):
+        super().__init__(rows)
+        self.kinds = kinds or {}    # column -> length, angle, count
+        self.columns = list(self[0] if columns is None and self
+                            else columns or ())
 
-    def spalte(self, name: str) -> list:
-        if name not in self.spalten and (self or self.spalten):
-            raise TextFehler(f"die Tabelle hat keine Spalte „{name}“")
+    def column(self, name: str) -> list:
+        if name not in self.columns and (self or self.columns):
+            raise TextError(code="column", column=name)
         return [z[name] for z in self]
 
-    def wo(self, schluessel: dict) -> "Tabelle":
-        """Die Zeilen, in denen jeder Schlüssel passt."""
+    def where(self, keys: dict) -> "Table":
+        """The rows in which every key matches."""
         out = self
-        for name, wert in schluessel.items():
-            zellen = [x for x in self.spalte(name) if x is not None]
-            if isinstance(wert, (list, dict)) or wert is not None and zellen \
-                    and not any(isinstance(x, str) == isinstance(wert, str)
-                                for x in zellen):
-                raise TextFehler(f"in der Spalte „{name}“ lässt sich "
-                                 f"{str(wert)[:40]!r} nicht suchen")
-            out = [z for z in out if z[name] == wert]
-        return Tabelle(out, self.spalten)
+        for name, value in keys.items():
+            cells = [x for x in self.column(name) if x is not None]
+            if isinstance(value, (list, dict)) or value is not None and cells \
+                    and not any(isinstance(x, str) == isinstance(value, str)
+                                for x in cells):
+                raise TextError(code="key", column=name,
+                                value=str(value)[:40])
+            out = [z for z in out if z[name] == value]
+        return Table(out, self.columns)
 
 
-# ------------------------------------------------------------- Ausdrücke
+# ------------------------------------------------------------- expressions
 
 
-def _mal(a, b):
+def _times(a, b):
     if isinstance(a, str) or isinstance(b, str):
-        raise TypeError("Text lässt sich nicht malnehmen")
+        raise _Cannot("times_text")
     return float(a) * float(b)
 
 
@@ -147,25 +315,25 @@ def _in(a, b):
 
 def _plus(a, b):
     out = a + b
-    if isinstance(out, (str, list)) and len(out) > MAX_LAENGE:
-        raise ValueError("zu lang")
+    if isinstance(out, (str, list)) and len(out) > MAX_LENGTH:
+        raise _Cannot("too_long")
     return out
 
 
-def _liste(werte) -> list:
-    """Höchstens Listen von Listen: tiefer verschachtelt wüchse sie mit
-    jeder Zeile aufs Doppelte."""
-    if any(isinstance(y, list) for x in werte if isinstance(x, list)
+def _list(values) -> list:
+    """Lists of lists at most: nested deeper, one could double with every
+    line."""
+    if any(isinstance(y, list) for x in values if isinstance(x, list)
            for y in x):
-        raise TextFehler("eine Liste ist zu tief verschachtelt")
-    if _groesse(werte) > MAX_LISTE:
-        raise ValueError("zu lang")
-    return werte
+        raise TextError(code="list_nested")
+    if _size(values) > MAX_LIST:
+        raise _Cannot("too_long")
+    return values
 
 
-def _groesse(x) -> int:
-    """Wie viel an einem Wert hängt: Zeichen, Einträge samt denen einer
-    Liste darin."""
+def _size(x) -> int:
+    """How much hangs on a value: characters, entries with those of a list
+    among them."""
     if isinstance(x, str):
         return len(x)
     if isinstance(x, list):
@@ -173,104 +341,104 @@ def _groesse(x) -> int:
     return 0
 
 
-def _als_zahl(x):
-    """``"33"`` als Zahl, ``none`` für ein Wort."""
+def _number(x):
+    """``"33"`` as a number, ``none`` for a word."""
     try:
         return None if x is None else float(str(x).replace(",", "."))
     except ValueError:
         return None
 
 
-def _runden(x, stellen=0):
-    if stellen != int(stellen) or abs(stellen) > 12:
-        raise ValueError("höchstens 12 Stellen")
-    # ohne Stellen eine ganze Zahl, wie sie im Text steht
-    return round(x, int(stellen)) if stellen else round(x)
+def _round(x, digits=0):
+    if digits != int(digits) or abs(digits) > 12:
+        raise _Cannot("digits")
+    # without digits a whole number, as one written in the text
+    return round(x, int(digits)) if digits else round(x)
 
 
-def _endlich(x) -> bool:
-    """Eine Zahl, mit der sich rechnen lässt (auch ``nan`` ist keine)."""
-    return abs(x) <= MAX_ZAHL
+def _finite(x) -> bool:
+    """A number to compute with (``nan`` is none either)."""
+    return abs(x) <= MAX_NUMBER
 
 
-_RECHNEN = {ast.Add: _plus, ast.Sub: operator.sub, ast.Mult: _mal,
-            ast.Div: operator.truediv}
-_VERGLEICH = {ast.Lt: operator.lt, ast.LtE: operator.le,
-              ast.Gt: operator.gt, ast.GtE: operator.ge,
-              ast.Eq: operator.eq, ast.NotEq: operator.ne,
-              ast.In: _in, ast.NotIn: lambda a, b: not _in(a, b)}
-_KONSTANTEN = {"none": None, "true": True, "false": False}
+_OPERATORS = {ast.Add: _plus, ast.Sub: operator.sub, ast.Mult: _times,
+              ast.Div: operator.truediv}
+_COMPARE = {ast.Lt: operator.lt, ast.LtE: operator.le,
+            ast.Gt: operator.gt, ast.GtE: operator.ge,
+            ast.Eq: operator.eq, ast.NotEq: operator.ne,
+            ast.In: _in, ast.NotIn: lambda a, b: not _in(a, b)}
+_CONSTANTS = {"none": None, "true": True, "false": False}
 
 
-def _verbinde(trenner, werte) -> str:
-    out = str(trenner).join(f"{x + 0.0:g}" if isinstance(x, float) else str(x)
-                            for x in werte)
-    if len(out) > MAX_LAENGE:
-        raise ValueError("zu lang")
+def _join(separator, values) -> str:
+    out = str(separator).join(
+        f"{x + 0.0:g}" if isinstance(x, float) else str(x) for x in values)
+    if len(out) > MAX_LENGTH:
+        raise _Cannot("too_long")
     return out
 
 
-# was ein Text aufrufen darf; Winkel in Grad
-FUNKTIONEN = {
+# what a text may call; angles in degrees
+FUNCTIONS = {
     "sin": lambda w: math.sin(math.radians(w)),
     "cos": lambda w: math.cos(math.radians(w)),
     "tan": lambda w: math.tan(math.radians(w)),
     "atan": lambda x: math.degrees(math.atan(x)),
-    "sqrt": math.sqrt, "abs": abs, "min": min, "max": max, "round": _runden,
+    "sqrt": math.sqrt, "abs": abs, "min": min, "max": max, "round": _round,
     "first": lambda *a: next((x for x in a if x is not None), None),
     "floor": math.floor, "len": len, "any": any, "all": all, "sum": sum,
-    "join": _verbinde,
-    # eine Zelle, in der auch Wörter stehen können: "33" oder "mitte"
-    "number": _als_zahl,
+    "join": _join,
+    # a cell that may also hold words: "33" or "centre"
+    "number": _number,
 }
 
 
-def _von_aussen(n, werte: dict) -> str | None:
-    """``a.b.c`` als Name einer Tabelle von außen; ``None``, wo ``a`` ein
-    Wert des Textes ist."""
-    namen = []
+def _external(n, values: dict) -> str | None:
+    """``a.b.c`` as the name of a table from outside; ``None`` where ``a`` is
+    a value of the text."""
+    names = []
     while type(n) is ast.Attribute:
-        namen.append(n.attr)
+        names.append(n.attr)
         n = n.value
-    if type(n) is not ast.Name or n.id in werte or n.id in _KONSTANTEN:
+    if type(n) is not ast.Name or n.id in values or n.id in _CONSTANTS:
         return None
-    return ".".join([n.id, *reversed(namen)])
+    return ".".join([n.id, *reversed(names)])
 
 
-def _hole(name: str, tabelle) -> Tabelle:
+def _fetch(name: str, table) -> Table:
     try:
-        t = tabelle(name)
-        return t if isinstance(t, Tabelle) else Tabelle(t)
-    except TeilFehler:
+        t = table(name)
+        return t if isinstance(t, Table) else Table(t)
+    except PartParamError:
         raise
     except (TypeError, ValueError, KeyError, AttributeError) as e:
-        raise TextFehler(f"die Tabelle „{name}“ ist nicht lesbar "
-                         f"({e})") from None
+        raise TextError(code="table_unreadable", name=name,
+                        reason=str(e)) from None
 
 
-def rechne(ausdruck: str, werte: dict, tabelle=None):
-    """Der Wert von ``ausdruck`` mit den Namen aus ``werte``; mit
-    ``tabelle`` auch aus Tabellen von außen."""
+def evaluate(expression: str, values: dict, table=None):
+    """The value of ``expression`` with the names in ``values``; with
+    ``table`` also from tables outside."""
 
-    schritte, kopien = 0, 0
+    steps, copies = 0, 0
 
     def r(n):
-        nonlocal schritte
+        nonlocal steps
         x = _r(n)
-        schritte += 1 + _groesse(x)
-        if schritte > MAX_SCHRITTE:
-            raise TextFehler("der Ausdruck rechnet zu lange")
-        if isinstance(x, (int, float)) and not _endlich(x):
-            raise TextFehler("das ist keine endliche Zahl bis 1e15")
+        steps += 1 + _size(x)
+        if steps > MAX_STEPS:
+            raise TextError(code="expression_long")
+        if isinstance(x, (int, float)) and not _finite(x):
+            raise TextError(code="number")
         return x
 
-    def auswahl(n):
-        """``T[A: x, B: y]``: die passenden Zeilen einer Tabelle."""
-        nonlocal schritte
-        name = tabelle and _von_aussen(n.value, werte)
-        t = _hole(name, tabelle) if name else r(n.value)
+    def select(n):
+        """``T[A: x, B: y]``: the matching rows of a table."""
+        nonlocal steps
+        name = table and _external(n.value, values)
+        t = _fetch(name, table) if name else r(n.value)
         s = n.slice
-        if not isinstance(t, Tabelle) or type(s) in (
+        if not isinstance(t, Table) or type(s) in (
                 ast.Constant, ast.UnaryOp) or type(s) is ast.Slice and type(
                 s.lower) in (type(None), ast.Constant):
             return t, None              # taps[0], taps[:1]
@@ -278,29 +446,28 @@ def rechne(ausdruck: str, werte: dict, tabelle=None):
         for s in n.slice.elts if type(n.slice) is ast.Tuple else [n.slice]:
             if type(s) is not ast.Slice or type(s.lower) is not ast.Name \
                     or s.upper is None or s.step or s.lower.id in keys:
-                raise TextFehler("eine Zeile sucht man mit "
-                                 "Tabelle[Spalte: Wert, …]")
+                raise TextError(code="select")
             keys[s.lower.id] = r(s.upper)
-        schritte += len(t) * len(keys)
-        return t, t.wo(keys)
+        steps += len(t) * len(keys)
+        return t, t.where(keys)
 
-    def reihe(elt, fuer) -> list:
-        """``cos(t.winkel) for t in taps if t.nr > 1``: ein Wert je Zeile."""
-        nonlocal werte, kopien
-        if not fuer:
+    def over(elt, loops) -> list:
+        """``cos(t.angle) for t in taps if t.nr > 1``: one value per row."""
+        nonlocal values, copies
+        if not loops:
             return [r(elt)]
-        g, aussen, out = fuer[0], werte, []
+        g, outside, out = loops[0], values, []
         if type(g.target) is not ast.Name or g.is_async:
-            raise TextFehler("das ist in einem Ausdruck nicht erlaubt")
-        zeilen_ = r(g.iter)
-        if not isinstance(zeilen_, list):
-            raise TextFehler("„for … in“ geht über Zeilen oder eine Liste")
-        kopien += len(zeilen_) * len(aussen)
-        for z in zeilen_:
-            werte = {**aussen, g.target.id: z}
+            raise TextError(code="not_allowed")
+        rows = r(g.iter)
+        if not isinstance(rows, list):
+            raise TextError(code="for")
+        copies += len(rows) * len(outside)
+        for z in rows:
+            values = {**outside, g.target.id: z}
             if all(r(x) for x in g.ifs):
-                out += reihe(elt, fuer[1:])
-        werte = aussen
+                out += over(elt, loops[1:])
+        values = outside
         return out
 
     def _r(n):
@@ -308,194 +475,181 @@ def rechne(ausdruck: str, werte: dict, tabelle=None):
         if k is ast.Constant and isinstance(n.value, (int, float, str)):
             return n.value
         if k is ast.Name:
-            if n.id in _KONSTANTEN:
-                return _KONSTANTEN[n.id]
-            if n.id not in werte:
-                raise TextFehler(f"„{n.id}“ ist nicht bekannt")
-            return werte[n.id]
+            if n.id in _CONSTANTS:
+                return _CONSTANTS[n.id]
+            if n.id not in values:
+                raise TextError(code="name", name=n.id)
+            return values[n.id]
         if k is ast.Attribute:
-            name = tabelle and _von_aussen(n.value, werte)
-            z = _hole(name, tabelle) if name else r(n.value)
+            name = table and _external(n.value, values)
+            z = _fetch(name, table) if name else r(n.value)
             if z is None:
                 return None
-            if isinstance(z, Tabelle):
-                return z.spalte(n.attr)
+            if isinstance(z, Table):
+                return z.column(n.attr)
             if not isinstance(z, dict) or n.attr not in z:
-                raise TextFehler(f"die Tabelle hat keine Spalte „{n.attr}“")
+                raise TextError(code="column", column=n.attr)
             return z[n.attr]
         if k is ast.List:
-            return _liste([r(x) for x in n.elts])
-        if k is ast.BinOp and type(n.op) in _RECHNEN:
-            return _RECHNEN[type(n.op)](r(n.left), r(n.right))
+            return _list([r(x) for x in n.elts])
+        if k is ast.BinOp and type(n.op) in _OPERATORS:
+            return _OPERATORS[type(n.op)](r(n.left), r(n.right))
         if k is ast.UnaryOp and isinstance(n.op, ast.Not):
             return not r(n.operand)
         if k is ast.UnaryOp and isinstance(n.op, ast.USub):
             return -r(n.operand)
         if k is ast.BoolOp:
-            oder = isinstance(n.op, ast.Or)
+            is_or = isinstance(n.op, ast.Or)
             v = None
             for x in n.values:
                 v = r(x)
-                if bool(v) == oder:
+                if bool(v) == is_or:
                     break
             return v
         if k is ast.IfExp:
             return r(n.body) if r(n.test) else r(n.orelse)
         if k is ast.Compare:
-            links = r(n.left)
+            left = r(n.left)
             for op, c in zip(n.ops, n.comparators):
-                rechts = r(c)
-                if type(op) not in _VERGLEICH:
-                    raise TextFehler("dieser Vergleich ist nicht erlaubt")
-                if not _VERGLEICH[type(op)](links, rechts):
+                right = r(c)
+                if type(op) not in _COMPARE:
+                    raise TextError(code="comparison")
+                if not _COMPARE[type(op)](left, right):
                     return False
-                links = rechts
+                left = right
             return True
         if k is ast.Subscript:
-            wert, zeilen_ = auswahl(n)
+            value, rows = select(n)
             s = n.slice
-            if zeilen_ is not None:
-                return zeilen_
+            if rows is not None:
+                return rows
             if type(s) is not ast.Slice:
-                if not isinstance(wert, list):
-                    raise TextFehler("das ist in einem Ausdruck nicht "
-                                     "erlaubt")
-                if not -len(wert) <= (i := r(s)) < len(wert):
-                    raise TextFehler(f"einen Eintrag {i} gibt es nicht")
-                return wert[i]
+                if not isinstance(value, list):
+                    raise TextError(code="not_allowed")
+                if not -len(value) <= (i := r(s)) < len(value):
+                    raise TextError(code="entry", index=i)
+                return value[i]
             if s.step:
-                raise TextFehler("das ist in einem Ausdruck nicht erlaubt")
-            out = wert[r(s.lower) if s.lower else None:
-                       r(s.upper) if s.upper else None]
-            return (Tabelle(out, wert.spalten, wert.arten)
-                    if isinstance(wert, Tabelle) else out)
+                raise TextError(code="not_allowed")
+            out = value[r(s.lower) if s.lower else None:
+                        r(s.upper) if s.upper else None]
+            return (Table(out, value.columns, value.kinds)
+                    if isinstance(value, Table) else out)
         if k in (ast.GeneratorExp, ast.ListComp):
-            out, g = _liste(reihe(n.elt, n.generators)), n.generators[0]
-            # nur ausgewählt: die Zeilen bleiben Zeilen einer Tabelle
+            out, g = _list(over(n.elt, n.generators)), n.generators[0]
+            # only selected: the rows stay rows of a table
             if len(n.generators) == 1 and type(n.elt) is ast.Name \
                     and n.elt.id == g.target.id and isinstance(
-                        t := r(g.iter), Tabelle):
-                return Tabelle(out, t.spalten, t.arten)
+                        t := r(g.iter), Table):
+                return Table(out, t.columns, t.kinds)
             return out
         if k is ast.Call and isinstance(n.func, ast.Name) \
-                and n.func.id in FUNKTIONEN and not n.keywords:
-            return FUNKTIONEN[n.func.id](*map(r, n.args))
-        raise TextFehler("das ist in einem Ausdruck nicht erlaubt")
+                and n.func.id in FUNCTIONS and not n.keywords:
+            return FUNCTIONS[n.func.id](*map(r, n.args))
+        raise TextError(code="not_allowed")
 
-    arbeit(10 + len(ausdruck) / 4)
+    work(10 + len(expression) / 4)
     try:
-        wert = r(_zerlegt(ausdruck.strip()))
-    except TeilFehler:
+        value = r(_parsed(expression.strip()))
+    except PartParamError:
         raise
     except (SyntaxError, RecursionError, MemoryError):
-        raise TextFehler(f"„{ausdruck.strip()}“ ist kein Ausdruck") from None
+        raise TextError(code="expression",
+                        text=expression.strip()) from None
     except (TypeError, ValueError, ArithmeticError, KeyError) as e:
-        raise TextFehler(f"„{ausdruck.strip()}“ lässt sich nicht "
-                         f"rechnen ({e})") from None
+        raise TextError(code="compute", text=expression.strip(),
+                        reason=str(e),
+                        reason_code=getattr(e, "code", None)) from None
     finally:
-        # auch was ein Fehler abbrach, ist getan
-        z = _ZAEHLER.get()
-        if z is not None:
-            z.getan += schritte + kopien / 50
-    return wert
+        # what an error cut short was done all the same
+        c = _COUNTER.get()
+        if c is not None:
+            c.done += steps + copies / 50
+    return value
 
 
-def _zerlegt(ausdruck: str):
-    # ein zerlegter Ausdruck braucht rund das Hundertfache seines Textes:
-    # behalten wird nur, was kurz ist, wie die Ausdrücke eines echten Teils
-    return (_behalten if len(ausdruck) <= KURZ else _behalten.__wrapped__)(
-        ausdruck)
+def _parsed(expression: str):
+    # a parsed expression takes about a hundred times its text: only a short
+    # one is kept, as those of a real part are
+    return (_kept if len(expression) <= SHORT else _kept.__wrapped__)(
+        expression)
 
 
 @functools.lru_cache(1024)
-def _behalten(ausdruck: str):
-    return ast.parse(ausdruck, mode="eval").body
+def _kept(expression: str):
+    return ast.parse(expression, mode="eval").body
 
 
-def einsetzen(text: str, werte: dict) -> str:
-    """``{name}`` und ``{name:.1f}`` durch die Werte ersetzt."""
+def fill_in(text: str, values: dict) -> str:
+    """``{name}`` and ``{name:.1f}`` replaced by the values."""
 
-    def wert(m):
-        x = werte
-        for n in m[1].split("."):       # auch {t.winkel:g} einer Zeile
+    def value(m):
+        x = values
+        for n in m[1].split("."):       # also {t.angle:g} of a row
             if not isinstance(x, dict) or n not in x:
-                raise TextFehler(f"„{m[1]}“ ist nicht bekannt")
+                raise TextError(code="name", name=m[1])
             x = x[n]
         if isinstance(x, (list, dict)):
-            raise TextFehler(f"„{m[1]}“ ist kein einzelner Wert")
+            raise TextError(code="placeholder_value", name=m[1])
         try:
             return format(0.0 if isinstance(x, float) and x == 0 else x,
                           m[2] or "")
         except (TypeError, ValueError):
-            raise TextFehler(f"„{m[0]}“ passt nicht zum Wert") from None
+            raise TextError(code="placeholder_format", text=m[0]) from None
 
-    arbeit(5 + len(text) / 20)
-    platz = r"\{(\w+(?:\.\w+)?)(?::(\.?\d?[gf]))?\}"
-    if m := re.search(r"\{[^}]*\}?|\}", re.sub(platz, "", text)):
-        raise TextFehler(f"„{m[0]}“ ist kein Platzhalter: {{name}}, "
-                         "{name:g} oder {name:.1f}")
-    out = re.sub(platz, wert, text)
-    if len(out) > MAX_LAENGE:
-        raise TextFehler("die Meldung ist zu lang")
+    work(5 + len(text) / 20)
+    place = r"\{(\w+(?:\.\w+)?)(?::(\.?\d?[gf]))?\}"
+    if m := re.search(r"\{[^}]*\}?|\}", re.sub(place, "", text)):
+        raise TextError(code="placeholder", text=m[0])
+    out = re.sub(place, value, text)
+    if len(out) > MAX_LENGTH:
+        raise TextError(code="message_long")
     return out
 
 
-# --------------------------------------------------------------- Zeilen
+# --------------------------------------------------------------- statements
 
 
-def teile(zeile: str, trenner: str) -> list:
-    """``zeile`` an ``trenner`` zerlegt, wo er weder in Klammern noch in
-    Anführungszeichen steht."""
-    out, tiefe, text, start, i = [], 0, False, 0, 0
-    while i < len(zeile):
-        c = zeile[i]
+def split(line: str, separator: str) -> list:
+    """``line`` cut at each ``separator`` that stands neither in brackets nor
+    in quotes."""
+    out, depth, quoted, start, i = [], 0, False, 0, 0
+    while i < len(line):
+        c = line[i]
         if c == '"':
-            text = not text
-        elif not text and c in "([{":
-            tiefe += 1
-        elif not text and c in ")]}":
-            tiefe -= 1
-        if not text and not tiefe and zeile.startswith(trenner, i):
-            out.append(zeile[start:i])
-            i += len(trenner)
+            quoted = not quoted
+        elif not quoted and c in "([{":
+            depth += 1
+        elif not quoted and c in ")]}":
+            depth -= 1
+        if not quoted and not depth and line.startswith(separator, i):
+            out.append(line[start:i])
+            i += len(separator)
             start = i
             continue
         i += 1
-    return out + [zeile[start:]]
+    return out + [line[start:]]
 
 
-def bedingt(rest: str, werte: dict) -> tuple:
-    """``(Anweisung, gilt sie)`` zu ``… when <Bedingung>``."""
-    stuecke = teile(rest, " when ")
-    if len(stuecke) > 2:
-        raise TextFehler("mehr als ein „when“")
-    return stuecke[0].strip(), (len(stuecke) == 1
-                                or bool(rechne(stuecke[1], werte)))
+def split_when(rest: str, values: dict) -> tuple:
+    """``(statement, whether it holds)`` of ``... when <condition>``."""
+    parts = split(rest, " when ")
+    if len(parts) > 2:
+        raise TextError(code="two_when")
+    return parts[0].strip(), (len(parts) == 1
+                              or bool(evaluate(parts[1], values)))
 
 
-def lies(muster: str, wort: str, rest: str):
-    """``rest`` nach dem Muster seiner Anweisung zerlegt."""
-    m = re.fullmatch(muster, rest)
+def read(pattern: str, word: str, rest: str):
+    """``rest`` taken apart by the pattern of its statement."""
+    m = re.fullmatch(pattern, rest)
     if not m:
-        raise TextFehler(f"„{wort} {rest}“ ist nicht zu lesen")
+        raise TextError(code="syntax", text=f"{word} {rest}")
     return m
 
 
-def zahl(x, was: str) -> float:
-    if not isinstance(x, (int, float)) or not math.isfinite(x) \
-            or abs(x) > MAX_MASS:
-        raise TextFehler(f"{was}: {x!r} ist keine Zahl bis {MAX_MASS:g}")
-    return float(x)
-
-
-def punkt(p) -> tuple:
-    if not (isinstance(p, list) and len(p) == 2):
-        raise TextFehler("ein Punkt ist [r, z] aus zwei Zahlen")
-    return zahl(p[0], "r"), zahl(p[1], "z")
-
-
 NAME = r"[A-Za-z_][A-Za-z0-9_]*"
-MUSTER = {
+STATEMENTS = {
     "field": (rf"({NAME}): (\w+)(?:\((.+?)\))?(\?)?(?: = (.+?))?"
               r'(?: "([^"]*)")?'),
     "rows": rf"({NAME}) \(([\w, ]+)\) = (.+)",
@@ -505,207 +659,192 @@ MUSTER = {
     "check": r'(.+) : "([^"]*)"',
     "warn": r'(.+) : "([^"]*)"',
 }
-# Blöcke in einem Block: ihre Anweisungen je Zeile oder nur, wenn es gilt
-UMFASST = {
+# blocks in a block: their statements once per row, or only if it holds
+BLOCKS = {
     "each": rf"({NAME}) in (.+) \{{",
     "when": r"(.+) \{",
 }
 
 
-def feld(rest: str, werte: dict, tabelle) -> dict:
-    """``{name, art, leer, vorgabe, label[, wahl][, bereich]}`` eines
-    ``field``."""
-    kopf = rest.find(": rows(")
-    if '"' not in rest[:kopf] and kopf > 0:     # hat selbst Klammern
-        auf = kopf + len(": rows")
-        zu, tiefe = auf, 0
-        for t in re.finditer(r'"[^"]*"|[()]', rest[auf:]):
-            tiefe += {"(": 1, ")": -1}.get(t[0], 0)
-            if not tiefe:
-                zu = auf + t.start()
+def field(rest: str, values: dict, table) -> dict:
+    """What :func:`fields` says of one ``field``."""
+    head = rest.find(": rows(")
+    if '"' not in rest[:head] and head > 0:     # has brackets of its own
+        start = head + len(": rows")
+        end, depth = start, 0
+        for t in re.finditer(r'"[^"]*"|[()]', rest[start:]):
+            depth += {"(": 1, ")": -1}.get(t[0], 0)
+            if not depth:
+                end = start + t.start()
                 break
-        spalten = rest[auf + 1:zu]
-        rest, bereich = f"{rest[:auf]}(){rest[zu + 1:]}", None
-        m = lies(MUSTER["field"].replace("(.+?)", "()", 1), "field", rest)
-        name, art, _wahl, leer, vorgabe, label = m.groups()
-        wahl = spalten
+        columns = rest[start + 1:end]
+        rest, limits = f"{rest[:start]}(){rest[end + 1:]}", None
+        m = read(STATEMENTS["field"].replace("(.+?)", "()", 1), "field", rest)
+        name, type_, _options, optional, default, label = m.groups()
+        options = columns
     else:
-        rest, bereich = _bereich(rest, werte, tabelle)
-        m = lies(MUSTER["field"], "field", rest)
-        name, art, wahl, leer, vorgabe, label = m.groups()
-    if art not in ARTEN or (art in ("choice", "rows")) != bool(wahl):
-        raise TextFehler(f"„{art}“ ist keine Art: length, angle, count, "
-                         "text, choice(…) oder rows(…)")
-    if bereich and art in ("text", "choice", "rows"):
-        raise TextFehler("einen Bereich hat nur length, angle oder count")
-    f = {"name": name, "art": art, "leer": bool(leer),
-         "vorgabe": rechne(vorgabe, werte, tabelle) if vorgabe else None,
+        rest, limits = _range(rest, values, table)
+        m = read(STATEMENTS["field"], "field", rest)
+        name, type_, options, optional, default, label = m.groups()
+    if type_ not in TYPES or (type_ in ("choice", "rows")) != bool(options):
+        raise TextError(code="type", type=type_)
+    if limits and type_ in ("text", "choice", "rows"):
+        raise TextError(code="range_type")
+    f = {"name": name, "type": type_, "optional": bool(optional),
+         "default": evaluate(default, values, table) if default else None,
          "label": label or name}
-    if art == "rows":
-        f["leer"] = False
-        f["spalten"] = [feld(x.strip(), werte, tabelle)
-                        for x in teile(wahl, ",")]
-        if any(x["art"] == "rows" for x in f["spalten"]):
-            raise TextFehler("eine Reihe hat keine Reihen in sich")
-    elif wahl:
-        f["wahl"] = _auswahl(wahl, werte, tabelle)
-    if bereich:
-        f["bereich"] = bereich
+    if type_ == "rows":
+        f["optional"] = False
+        f["columns"] = [field(x.strip(), values, table)
+                        for x in split(options, ",")]
+        if any(x["type"] == "rows" for x in f["columns"]):
+            raise TextError(code="rows_nested")
+    elif options:
+        f["options"] = _options_of(options, values, table)
+    if limits:
+        f["range"] = limits
     return f
 
 
-def _bereich(rest: str, werte: dict, tabelle) -> tuple:
-    """``(rest ohne ihn, Bereich)`` zu ``… in 50..150``; mit ``>`` oder
-    ``<`` gehört die Grenze nicht dazu, eine Seite darf fehlen::
+def _range(rest: str, values: dict, table) -> tuple:
+    """``(rest without it, range)`` of ``... in 50..150``; with ``>`` or ``<``
+    the end itself is excluded, one side may be missing::
 
-        {min, max, ohne_min, ohne_max}
+        {min, max, min_excluded, max_excluded}
     """
-    vorn, *hinten = teile(rest, " in ")
-    m = hinten and re.fullmatch(
-        r'(>?)([^"]*?)\.\.(<?)([^"]*?)( "[^"]*")?', hinten[-1])
+    front, *back = split(rest, " in ")
+    m = back and re.fullmatch(
+        r'(>?)([^"]*?)\.\.(<?)([^"]*?)( "[^"]*")?', back[-1])
     if not m:
         return rest, None
-    grenzen = [rechne(x, werte, tabelle) if x.strip() else None
-               for x in (m[2], m[4])]
+    ends = [evaluate(x, values, table) if x.strip() else None
+            for x in (m[2], m[4])]
     if not (m[2].strip() or m[4].strip()) or any(
             x is not None and (isinstance(x, bool)
                                or not isinstance(x, (int, float)))
-            for x in grenzen):
-        raise TextFehler("ein Bereich ist „in 50..150“, „in >0..“ oder "
-                         "„in ..150“ aus Zahlen")
-    return (" in ".join([vorn, *hinten[:-1]]) + (m[5] or ""),
-            {"min": grenzen[0], "max": grenzen[1],
-             "ohne_min": bool(m[1]), "ohne_max": bool(m[3])})
+            for x in ends):
+        raise TextError(code="range_form")
+    return (" in ".join([front, *back[:-1]]) + (m[5] or ""),
+            {"min": ends[0], "max": ends[1],
+             "min_excluded": bool(m[1]), "max_excluded": bool(m[3])})
 
 
-def _im_bereich(f: dict, wert) -> None:
-    b = f["bereich"]
-    lo, hi = b["min"], b["max"]
-    if (lo is None or wert > lo or wert == lo and not b["ohne_min"]) and (
-            hi is None or wert < hi or wert == hi and not b["ohne_max"]):
-        return
-    erlaubt = " und ".join(
-        f"{wort} {x:.10g}" for x, wort in (
-            (lo, "über" if b["ohne_min"] else "mindestens"),
-            (hi, "unter" if b["ohne_max"] else "höchstens"))
-        if x is not None)
-    raise TeilFehler(f"{f['label']}: {wert:.10g} geht nicht, erlaubt ist "
-                     f"{erlaubt}.")
+def _in_range(limits: dict, value) -> bool:
+    lo, hi = limits["min"], limits["max"]
+    return (lo is None or value > lo
+            or value == lo and not limits["min_excluded"]) and (
+        hi is None or value < hi
+        or value == hi and not limits["max_excluded"])
 
 
-def _auswahl(wahl: str, werte: dict, tabelle) -> list:
-    """Die Werte einer Auswahl, jeder einmal: einzelne, dazwischen ganze
-    Spalten. Leer, wo zu den Eingaben davor keine Zeile passt."""
+def _options_of(options: str, values: dict, table) -> list:
+    """The values of a choice, each once: single ones, whole columns among
+    them. Empty where no row matches the inputs before."""
     out = []
-    for teil in teile(wahl, ","):
-        w = rechne(teil, werte, tabelle)
-        out += w if isinstance(w, list) else [w]
-        if len(out) > MAX_LISTE:
-            raise TextFehler("die Auswahl ist zu lang")
+    for part in split(options, ","):
+        x = evaluate(part, values, table)
+        out += x if isinstance(x, list) else [x]
+        if len(out) > MAX_LIST:
+            raise TextError(code="choice_long")
     if not all(isinstance(x, (int, float, str)) for x in out):
-        raise TextFehler("eine Auswahl besteht aus Zahlen und Texten")
+        raise TextError(code="choice_values")
     out = list(dict.fromkeys(out))
-    if len(out) > MAX_WAHL:
-        raise TextFehler(f"eine Auswahl hat höchstens {MAX_WAHL} Werte")
+    if len(out) > MAX_OPTIONS:
+        raise TextError(code="choice_full", limit=MAX_OPTIONS)
     return out
 
 
-def eigene_tabelle(rest: str, werte: dict) -> tuple:
-    """``(Name, Zeilen)`` eines ``rows``."""
-    m = lies(MUSTER["rows"], "rows", rest)
-    spalten = [c.strip() for c in m[2].split(",")]
-    zeilen = rechne(f"[{m[3]}]", werte)
-    for i, z in enumerate(zeilen, 1):
-        if not isinstance(z, list) or len(z) != len(spalten):
-            raise TextFehler(f"Reihe {i} von „{m[1]}“ hat nicht "
-                             f"{len(spalten)} Werte")
-    return m[1], Tabelle((dict(zip(spalten, z)) for z in zeilen), spalten)
+def _own_table(m, values: dict) -> Table:
+    """The table of a ``rows``."""
+    columns = [c.strip() for c in m[2].split(",")]
+    rows = evaluate(f"[{m[3]}]", values)
+    for i, z in enumerate(rows, 1):
+        if not isinstance(z, list) or len(z) != len(columns):
+            raise TextError(code="table_row", row=i, name=m[1],
+                            count=len(columns))
+    return Table((dict(zip(columns, z)) for z in rows), columns)
 
 
-def _wert(f: dict, eingaben: dict):
-    """Der Wert eines Feldes: die Eingabe, sonst seine Vorgabe."""
-    wert = eingaben.get(f["name"])
-    if wert is None:
-        wert = f["vorgabe"]
-    if wert is None:
-        if not f["leer"]:
-            raise FeldFehlt(f"{f['label']} fehlt.")
+def _value(f: dict, inputs: dict, cell: dict | None = None):
+    """The value of a field: the input, else its default. ``cell`` says where
+    it stands, for a column of a field ``rows(...)``."""
+    where = cell or {"field": f["name"], "label": f["label"]}
+    value = inputs.get(f["name"])
+    if value is None:
+        value = f["default"]
+    if value is None:
+        if not f["optional"]:
+            raise Missing(code="required", **where)
         return None
-    if f["art"] == "rows":
-        return _reihen(f, wert)
-    if f["art"] == "choice":
-        # aus dem Formular kommt Text, aus der Tabelle eine Zahl
-        for x in f["wahl"]:
-            if x == wert or str(x) == str(wert) or gleiche_zahl(x, wert):
+    if f["type"] == "rows":
+        return _input_rows(f, value)
+    if f["type"] == "choice":
+        # a form gives text, a table a number
+        for x in f["options"]:
+            if x == value or str(x) == str(value) or same_number(x, value):
                 return x
-        gibt = ", ".join(_kurz(x) for x in f["wahl"][:12]) or "nichts"
-        raise TeilFehler(f"{f['label']}: „{_kurz(wert)}“ steht nicht zur "
-                         f"Wahl. Es gibt {gibt}"
-                         f"{', …' if len(f['wahl']) > 12 else ''}.")
-    if f["art"] == "text":
-        passt = isinstance(wert, str)
+        raise Refusal(code="option", value=_short(value),
+                      options=f["options"], **where)
+    if f["type"] == "text":
+        fits = isinstance(value, str)
     else:
-        passt = isinstance(wert, (int, float)) \
-            and not isinstance(wert, bool) and _endlich(wert) \
-            and (f["art"] != "count" or wert == int(wert))
-    if not passt:
-        raise TeilFehler(f"{f['label']}: {str(wert)[:40]!r} passt nicht.")
-    if "bereich" in f:
-        _im_bereich(f, wert)
-    return wert
+        fits = isinstance(value, (int, float)) \
+            and not isinstance(value, bool) and _finite(value) \
+            and (f["type"] != "count" or value == int(value))
+    if not fits:
+        raise Refusal(code="value", value=str(value)[:40], **where)
+    if "range" in f and not _in_range(f["range"], value):
+        raise Refusal(code="range", value=value, **f["range"], **where)
+    return value
 
 
-def _reihen(f: dict, wert) -> Tabelle:
-    """Die Zeilen eines Feldes ``rows(…)``: ``[{Spalte: Wert}, …]``, Listen
-    in der Folge der Spalten oder Text, „0/45; 90/30“ oder eine Liste als
-    JSON. Jede bekommt ihre Nummer als ``nr``."""
-    if isinstance(wert, str) and wert.lstrip().startswith("["):
+def _input_rows(f: dict, value) -> Table:
+    """The rows of a field ``rows(...)``: ``[{column: value}, ...]``, lists in
+    the order of the columns, or text, "0/45; 90/30" or a list as JSON. Each
+    gets its number as ``nr``."""
+    where = {"field": f["name"], "label": f["label"]}
+    if isinstance(value, str) and value.lstrip().startswith("["):
         try:
-            wert = json.loads(wert)
+            value = json.loads(value)
         except ValueError:
-            raise TeilFehler(f"{f['label']}: die Liste ist nicht zu "
-                             "lesen.") from None
-    if isinstance(wert, str):
-        wert = [[z.strip() for z in x.split("/")]
-                for x in wert.split(";") if x.strip()]
-    if not isinstance(wert, list) or len(wert) > MAX_REIHEN:
-        raise TeilFehler(f"{f['label']}: das sind keine Zeilen (höchstens "
-                         f"{MAX_REIHEN}).")
-    spalten, out = f["spalten"], []
-    for nr, z in enumerate(wert, 1):
+            raise Refusal(code="rows_text", **where) from None
+    if isinstance(value, str):
+        value = [[z.strip() for z in x.split("/")]
+                 for x in value.split(";") if x.strip()]
+    if not isinstance(value, list) or len(value) > MAX_ROWS:
+        raise Refusal(code="rows", limit=MAX_ROWS, **where)
+    columns, out = f["columns"], []
+    for nr, z in enumerate(value, 1):
         if isinstance(z, list):
-            z = dict(zip((s["name"] for s in spalten), z)) \
-                if len(z) <= len(spalten) else None
+            z = dict(zip((c["name"] for c in columns), z)) \
+                if len(z) <= len(columns) else None
         if not isinstance(z, dict) or \
-                set(z) - {s["name"] for s in spalten} - {"nr"}:
-            raise TeilFehler(f"{f['label']}, Zeile {nr}: erwartet werden "
-                             + " / ".join(s["label"] for s in spalten))
-        zeile = {"nr": nr}
-        for s in spalten:
-            x = z.get(s["name"])
-            if isinstance(x, str) and s["art"] in ("length", "angle",
-                                                   "count"):
+                set(z) - {c["name"] for c in columns} - {"nr"}:
+            raise Refusal(code="row", row=nr,
+                          columns=[c["label"] for c in columns], **where)
+        row = {"nr": nr}
+        for c in columns:
+            x = z.get(c["name"])
+            if isinstance(x, str) and c["type"] in ("length", "angle",
+                                                    "count"):
                 try:
                     x = float(x.replace(",", ".")) if x else None
-                    if s["art"] == "count" and x is not None and _endlich(
+                    if c["type"] == "count" and x is not None and _finite(
                             x) and x == int(x):
                         x = int(x)
                 except ValueError:
-                    pass                # sagt gleich _wert
-            zeile[s["name"]] = _wert(
-                {**s, "label": f"{f['label']}, Zeile {nr}, {s['label']}"},
-                {s["name"]: None if x == "" else x})
-        out.append(zeile)
-    return Tabelle(out, ["nr", *(s["name"] for s in spalten)],
-                   {s["name"]: s["art"] for s in spalten})
+                    pass                # _value says so in a moment
+            row[c["name"]] = _value(
+                c, {c["name"]: None if x == "" else x},
+                {**where, "row": nr, "column": c["name"],
+                 "column_label": c["label"]})
+        out.append(row)
+    return Table(out, ["nr", *(c["name"] for c in columns)],
+                 {c["name"]: c["type"] for c in columns})
 
 
-def _kurz(x) -> str:
-    return f"{x:.10g}" if isinstance(x, float) else str(x)[:40]
-
-
-def gleiche_zahl(x, text) -> bool:
-    """``"25"`` aus dem Formular ist die 25.0 der Tabelle."""
+def same_number(x, text) -> bool:
+    """Whether ``"25"`` from a form is the 25.0 of a table."""
     try:
         return isinstance(x, (int, float)) and isinstance(text, str) \
             and x == float(text)
@@ -713,326 +852,321 @@ def gleiche_zahl(x, text) -> bool:
         return False
 
 
-def anweisung(wort: str, rest: str, werte: dict, eingaben: dict, tabelle,
-              warnungen: list) -> None:
-    """Eine Anweisung des Blocks; was sie ergibt, steht in ``werte``."""
-    if wort == "field":
-        f = feld(rest, werte, tabelle)
-        werte[f["name"]] = _wert(f, eingaben)
+def statement(word: str, rest: str, values: dict, inputs: dict, table,
+              warnings: list) -> None:
+    """Run one statement; what it gives goes into ``values``."""
+    if word == "field":
+        f = field(rest, values, table)
+        values[f["name"]] = _value(f, inputs)
         return
-    m = lies(MUSTER[wort], wort, rest)
-    if wort == "rows":
-        werte[m[1]] = eigene_tabelle(rest, werte)[1]
-    elif wort == "let":
-        werte[m[1]] = rechne(m[3], werte, tabelle)
-    elif wort == "add":
-        _dazu(m, werte, tabelle)
-    elif wort == "table":
-        zeilen_ = rechne(m[2], werte, tabelle)
-        if not isinstance(zeilen_, Tabelle):
-            raise TextFehler(f"„{m[2]}“ ist keine Tabelle")
-        werte[m[1]] = zeilen_[0] if zeilen_ else None
-    elif not rechne(m[1], werte, tabelle):
-        if wort == "check":
-            raise TeilFehler(einsetzen(m[2], werte))
-        warnungen.append(einsetzen(m[2], werte))
+    m = read(STATEMENTS[word], word, rest)
+    if word == "rows":
+        values[m[1]] = _own_table(m, values)
+    elif word == "let":
+        values[m[1]] = evaluate(m[3], values, table)
+    elif word == "add":
+        _add(m, values, table)
+    elif word == "table":
+        rows = evaluate(m[2], values, table)
+        if not isinstance(rows, Table):
+            raise TextError(code="table_expected", text=m[2])
+        values[m[1]] = rows[0] if rows else None
+    elif not evaluate(m[1], values, table):
+        message = fill_in(m[2], values)
+        if word == "check":
+            raise Refusal(message, code="check")
+        warnings.append(message)
 
 
-def _dazu(m, werte: dict, tabelle) -> None:
-    """``add taps (winkel: angle = w, hoehe: h)``: eine Zeile mehr."""
-    arbeit(sum(map(len, werte.get(m[1]) or ())) / 10
-           if isinstance(werte.get(m[1]), Tabelle) else 0)
-    zeile, arten = {}, {}
-    for stueck in teile(m[2], ","):
-        name, _, ausdruck = stueck.partition(":")
-        if art := re.match(r" *(length|angle|count) = ", ausdruck):
-            arten[name.strip()] = art[1]
-            ausdruck = ausdruck[art.end():]
-        x = rechne(ausdruck, werte, tabelle)
-        zeile[name.strip()] = einsetzen(x, werte) if isinstance(x, str) \
-            else x
-    t = werte.setdefault(m[1], Tabelle([], ["nr"]))
-    if not isinstance(t, Tabelle) or t.spalten[:1] != ["nr"]:
-        raise TextFehler(f"„{m[1]}“ ist keine Tabelle aus add")
-    spalten = list(dict.fromkeys([*t.spalten, *zeile]))
-    if len(t) >= MAX_REIHEN:
-        raise TextFehler(f"„{m[1]}“ hat höchstens {MAX_REIHEN} Zeilen")
-    # eine neue Liste: was sie vorher las, ändert sich nicht
-    werte[m[1]] = Tabelle([{**dict.fromkeys(spalten), **z}
-                           for z in (*t, {"nr": len(t) + 1, **zeile})],
-                          spalten,
-                          {**t.arten, **arten})
+def _add(m, values: dict, table) -> None:
+    """``add taps (angle: angle = w, depth: d)``: one row more."""
+    work(sum(map(len, values.get(m[1]) or ())) / 10
+         if isinstance(values.get(m[1]), Table) else 0)
+    row, kinds = {}, {}
+    for part in split(m[2], ","):
+        name, _, expression = part.partition(":")
+        if kind := re.match(r" *(length|angle|count) = ", expression):
+            kinds[name.strip()] = kind[1]
+            expression = expression[kind.end():]
+        x = evaluate(expression, values, table)
+        row[name.strip()] = fill_in(x, values) if isinstance(x, str) else x
+    t = values.setdefault(m[1], Table([], ["nr"]))
+    if not isinstance(t, Table) or t.columns[:1] != ["nr"]:
+        raise TextError(code="table_add", name=m[1])
+    columns = list(dict.fromkeys([*t.columns, *row]))
+    if len(t) >= MAX_ROWS:
+        raise TextError(code="table_full", name=m[1], limit=MAX_ROWS)
+    # a new list: what read the table before does not change
+    values[m[1]] = Table([{**dict.fromkeys(columns), **z}
+                          for z in (*t, {"nr": len(t) + 1, **row})],
+                         columns,
+                         {**t.kinds, **kinds})
 
 
-# ----------------------------------------------- Blöcke in einem Block
+# ------------------------------------------------------- blocks in a block
 
 
-def baum(anweisungen_) -> list:
-    """``[(Nummer, Wort, Rest, Anweisungen darin oder None), …]`` aus der
-    flachen Folge, in der „}“ einen Block ``each`` oder ``when`` schließt."""
-    oben: list = []
-    offen = [oben]
-    for nr, wort, rest in anweisungen_:
-        if wort == "}":
-            offen.pop()
-        elif wort in UMFASST:
-            innen: list = []
-            offen[-1].append((nr, wort, rest, innen))
-            offen.append(innen)
+def tree(statements_) -> list:
+    """``[(line, word, rest, statements inside or None), ...]`` from the flat
+    sequence in which "}" closes a block ``each`` or ``when``."""
+    top: list = []
+    open_ = [top]
+    for nr, word, rest in statements_:
+        if word == "}":
+            open_.pop()
+        elif word in BLOCKS:
+            inside: list = []
+            open_[-1].append((nr, word, rest, inside))
+            open_.append(inside)
         else:
-            offen[-1].append((nr, wort, rest, None))
-    return oben
+            open_[-1].append((nr, word, rest, None))
+    return top
 
 
-def zeilen_von(ausdruck: str, werte: dict, tabelle=None) -> list:
-    """Worüber ``each`` läuft: Zeilen, eine Liste oder ``1..n``."""
-    von, *bis = teile(ausdruck, "..")
-    if bis:
-        a, b = (rechne(x, werte, tabelle) for x in (von, bis[0]))
-        if len(bis) > 1 or not all(isinstance(x, (int, float))
-                                   and x == int(x) for x in (a, b)) \
-                or b - a >= MAX_REIHEN:
-            raise TextFehler("gezählt wird von..bis in ganzen Zahlen, "
-                             f"höchstens {MAX_REIHEN}")
+def each_over(expression: str, values: dict, table=None) -> list:
+    """What an ``each`` goes over: rows, a list or ``1..n``."""
+    first, *last = split(expression, "..")
+    if last:
+        a, b = (evaluate(x, values, table) for x in (first, last[0]))
+        if len(last) > 1 or not all(isinstance(x, (int, float))
+                                    and x == int(x) for x in (a, b)) \
+                or b - a >= MAX_ROWS:
+            raise TextError(code="each_count", limit=MAX_ROWS)
         return list(range(int(a), int(b) + 1))
-    out = rechne(ausdruck, werte, tabelle)
+    out = evaluate(expression, values, table)
     if not isinstance(out, list):
-        raise TextFehler("„each … in“ geht über Zeilen, eine Liste oder "
-                         "1..n")
+        raise TextError(code="each")
     return out
 
 
-def laufen(knoten: list, werte: dict, tu, tabelle=None, _zahl=None) -> None:
-    """Jede Anweisung an ``tu(Nummer, Wort, Rest)``, die in ``each`` einmal
-    je Zeile. ``name#`` ist dort der Name mit der Nummer der Zeile; was
-    darin ein ``let`` nennt, gilt nur darin, ``add`` bleibt."""
-    _zahl = _zahl if _zahl is not None else [0]
-    for nr, wort, rest, innen in knoten:
-        arbeit(5 + len(rest) / 20, nr)
-        if innen is None:
-            _zahl[0] += 1
-            if _zahl[0] > MAX_LAEUFE:
-                raise TextFehler(f"Zeile {nr}: das sind zu viele "
-                                 "Wiederholungen")
-            tu(nr, wort, rest)
+def run(nodes: list, values: dict, do, table=None, _count=None) -> None:
+    """Give each statement of a :func:`tree` to ``do(line, word, rest)``, one
+    inside ``each`` once per row. There ``name#`` is the name with the number
+    of the row; a ``let`` inside holds only there, an ``add`` stays."""
+    _count = _count if _count is not None else [0]
+    for nr, word, rest, inside in nodes:
+        work(5 + len(rest) / 20, nr)
+        if inside is None:
+            _count[0] += 1
+            if _count[0] > MAX_RUNS:
+                raise TextError(code="repetitions", line=nr)
+            do(nr, word, rest)
             continue
-        bleibt = {r.partition(" ")[0] for _n, w, r, _i in _alle(innen)
-                  if w == "add"}
-        for n in bleibt:                # auch wo keine Zeile dazukommt
-            werte.setdefault(n, Tabelle([], ["nr"]))
+        stays = {r.partition(" ")[0] for _n, w, r, _i in _all(inside)
+                 if w == "add"}
+        for n in stays:                 # also where no row is added
+            values.setdefault(n, Table([], ["nr"]))
         try:
-            m = lies(UMFASST[wort], wort, rest)
-            liste = (zeilen_von(m[2], werte, tabelle) if wort == "each"
-                     else [None] * bool(rechne(m[1], werte, tabelle)))
-        except TextFehler as e:
-            raise TextFehler(f"Zeile {nr}: {e}") from None
-        if wort == "when":
-            if liste:
-                laufen(innen, werte, tu, tabelle, _zahl)
+            m = read(BLOCKS[word], word, rest)
+            passes = (each_over(m[2], values, table) if word == "each"
+                      else [None] * bool(evaluate(m[1], values, table)))
+        except TextError as e:
+            raise e.at(nr) from None
+        if word == "when":
+            if passes:
+                run(inside, values, do, table, _count)
             continue
-        vorher, je = dict(werte), je_lauf(innen)
-        arbeit(len(vorher) / 10)
-        for i, zeile in enumerate(liste, 1):
-            arbeit(je, nr)
-            werte[m[1]] = zeile
-            laufen(nummeriert(innen, nummer(zeile, i)), werte, tu, tabelle,
-                   _zahl)
-        for n in set(werte) - bleibt:
-            if n in vorher:
-                werte[n] = vorher[n]
+        before, cost = dict(values), pass_work(inside)
+        work(len(before) / 10)
+        for i, row in enumerate(passes, 1):
+            work(cost, nr)
+            values[m[1]] = row
+            run(numbered(inside, number_of(row, i)), values, do, table,
+                _count)
+        for n in set(values) - stays:
+            if n in before:
+                values[n] = before[n]
             else:
-                del werte[n]
+                del values[n]
 
 
-def je_lauf(innen: list) -> float:
-    """Die Arbeit, die ein Lauf über diese Anweisungen macht, ehe eine
-    davon gilt: ihre Namen bekommen die Nummer."""
-    return 5 + sum(2 + len(k[2]) / 20 for k in _alle(innen))
+def pass_work(inside: list) -> float:
+    """The work of one pass over these statements before any of them runs:
+    their names get the number."""
+    return 5 + sum(2 + len(k[2]) / 20 for k in _all(inside))
 
 
-def _alle(knoten):
-    for k in knoten:
+def _all(nodes):
+    for k in nodes:
         yield k
-        yield from _alle(k[3] or ())
+        yield from _all(k[3] or ())
 
 
-def nummer(zeile, i: int) -> int:
-    """Wofür „#“ steht: die Nummer der Zeile (auch einer ausgewählten), die
-    Zahl selbst, sonst die wievielte es ist."""
-    if isinstance(zeile, dict) and "nr" in zeile:
-        return zeile["nr"]
-    return zeile if type(zeile) is int and zeile >= 0 else i
+def number_of(row, i: int) -> int:
+    """What "#" stands for: the number of the row (also of a selected one),
+    the number counted, else ``i``, the how manieth it is."""
+    if isinstance(row, dict) and "nr" in row:
+        return row["nr"]
+    return row if type(row) is int and row >= 0 else i
 
 
-def nummeriert(knoten: list, i: int) -> list:
-    """„#“ hinter einem Namen als Zahl; das eines inneren ``each`` ist
-    dessen eigenes."""
+def numbered(nodes: list, i: int) -> list:
+    """"#" after a name as the number; that of an inner ``each`` is its
+    own."""
     return [(nr, w, rest if w == "each" else
              re.sub(r"(?<=\w)#", str(i), rest),
-             innen if w == "each" else innen and nummeriert(innen, i))
-            for nr, w, rest, innen in knoten]
+             inside if w == "each" else inside and numbered(inside, i))
+            for nr, w, rest, inside in nodes]
 
 
-# ------------------------------------------------- ein Text für sich
+# ------------------------------------------------------------ a whole text
 
 
-def zeilen(quelle: str):
-    """``(Zeilennummer, Anweisung)``; eine offene Klammer, ein ``=`` oder
-    ``,`` am Ende zieht die nächste Zeile mit."""
-    alle = quelle.splitlines()
-    if len(alle) > MAX_ZEILEN:
-        raise TextFehler(f"Der Text hat mehr als {MAX_ZEILEN} Zeilen.")
-    offen, ab = "", 0
-    for nr, roh in enumerate(alle, 1):
-        # ein Kommentar beginnt überall außer in Anführungszeichen
-        zeile = re.match(r'(?:"[^"]*"|(?!//).)*', roh)[0].strip()
-        if not zeile:
+def lines(text: str):
+    """``(line number, statement)``; an open bracket, or a ``=`` or ``,`` at
+    the end, takes the next line along."""
+    all_ = text.splitlines()
+    if len(all_) > MAX_LINES:
+        raise TextError(code="text_long", limit=MAX_LINES)
+    pending, start = "", 0
+    for nr, raw in enumerate(all_, 1):
+        # a comment starts anywhere but in quotes
+        line = re.match(r'(?:"[^"]*"|(?!//).)*', raw)[0].strip()
+        if not line:
             continue
-        ab = ab if offen else nr
-        offen = f"{offen} {zeile}".strip()
-        if len(offen) > MAX_ZEICHEN:
-            raise TextFehler(f"Zeile {ab}: mehr als {MAX_ZEICHEN} Zeichen")
-        ohne = re.sub(r'"[^"]*"', "", offen)
-        if not ohne.endswith(("=", ",")) and \
-                sum(map(ohne.count, "([")) <= sum(map(ohne.count, ")]")):
-            yield ab, offen
-            offen = ""
-    if offen:
-        raise TextFehler(f"Zeile {ab}: die Anweisung hört nicht auf")
+        start = start if pending else nr
+        pending = f"{pending} {line}".strip()
+        if len(pending) > MAX_CHARS:
+            raise TextError(code="statement_long", line=start,
+                            limit=MAX_CHARS)
+        bare = re.sub(r'"[^"]*"', "", pending)
+        if not bare.endswith(("=", ",")) and \
+                sum(map(bare.count, "([")) <= sum(map(bare.count, ")]")):
+            yield start, pending
+            pending = ""
+    if pending:
+        raise TextError(code="statement_open", line=start)
 
 
-_KOPF = re.compile(r'part "[^"]+" \{')
+_HEAD = re.compile(r'part "[^"]+" \{')
 
 
-def anweisungen(quelle: str):
-    """``(Zeilennummer, Wort, Rest)``: die Anweisungen allein, oder die des
-    Blocks ``param { … }`` einer ganzen Teilbeschreibung ``part "…" { … }``
-    (die Blöcke der anderen Schichten bleiben ungelesen)."""
-    alle = list(zeilen(quelle))
-    if alle and _KOPF.fullmatch(alle[0][1]):
-        block, eigene, zu, tiefe = None, [], False, 0
-        for nr, zeile in alle[1:]:
-            if zu and zeile == "build {":       # gehören nicht zur Form
+def statements(text: str):
+    """``(line number, word, rest)``: the statements alone, or those of the
+    block ``param { ... }`` of a whole description ``part "..." { ... }`` (the
+    blocks of other layers are not read)."""
+    all_ = list(lines(text))
+    if all_ and _HEAD.fullmatch(all_[0][1]):
+        block, own, closed, depth = None, [], False, 0
+        for nr, line in all_[1:]:
+            if closed and line == "build {":    # not part of the shape
                 break
-            if zu:
-                raise TextFehler(f"Zeile {nr}: nach dem Ende des Teils")
-            if tiefe or block and umfasst(zeile):
-                tiefe += -1 if zeile == "}" else umfasst(zeile)
+            if closed:
+                raise TextError(code="after_end", line=nr)
+            if depth or block and opens_block(line):
+                depth += -1 if line == "}" else opens_block(line)
                 if block == "param":
-                    eigene.append((nr, zeile))
-            elif zeile == "}":
-                zu, block = block is None, None
+                    own.append((nr, line))
+            elif line == "}":
+                closed, block = block is None, None
             elif block is None:
-                if not (m := re.fullmatch(rf"({NAME}) \{{", zeile)):
-                    raise TextFehler(f"Zeile {nr}: hier steht ein Block, "
-                                     "„param {“")
+                if not (m := re.fullmatch(rf"({NAME}) \{{", line)):
+                    raise TextError(code="block_expected", line=nr)
                 block = m[1]
             elif block == "param":
-                eigene.append((nr, zeile))
-        if not zu:
-            raise TextFehler("Dem Teil fehlt eine schließende Klammer.")
-        alle = eigene
-    tiefe = 0
-    for nr, zeile in alle:
-        wort, _, rest = zeile.partition(" ")
-        tiefe += -1 if zeile == "}" else umfasst(zeile)
-        if wort not in MUSTER and not umfasst(zeile) \
-                and (zeile != "}" or tiefe < 0):
-            raise TextFehler(f"Zeile {nr}: „{wort}“ ist keine Anweisung")
-        yield nr, wort, rest
-    if tiefe:
-        raise TextFehler("Einem Block fehlt seine „}“.")
+                own.append((nr, line))
+        if not closed:
+            raise TextError(code="part_open")
+        all_ = own
+    depth = 0
+    for nr, line in all_:
+        word, _, rest = line.partition(" ")
+        depth += -1 if line == "}" else opens_block(line)
+        if word not in STATEMENTS and not opens_block(line) \
+                and (line != "}" or depth < 0):
+            raise TextError(code="statement", line=nr, word=word)
+        yield nr, word, rest
+    if depth:
+        raise TextError(code="block_open")
 
 
-def umfasst(zeile: str) -> bool:
-    """Öffnet die Zeile einen Block ``each … {`` oder ``when … {``?"""
-    return zeile.partition(" ")[0] in UMFASST and zeile.endswith("{")
+def opens_block(line: str) -> bool:
+    """Whether the line opens a block ``each ... {`` or ``when ... {``."""
+    return line.partition(" ")[0] in BLOCKS and line.endswith("{")
 
 
-def _keine_tabelle(name):
-    raise TextFehler(f"keine Tabelle „{name}“")
+def no_table(name):
+    raise TextError(code="table", name=name)
 
 
-@begrenzt
-def auswerten(quelle: str, eingaben: dict | None = None,
-              tabelle=_keine_tabelle) -> tuple:
-    """``(Werte, Warnungen)`` des Textes mit diesen Eingaben.
+@limited
+def resolve(text: str, inputs: dict | None = None, table=None) -> tuple:
+    """``(values, warnings)`` of a text with these inputs.
 
-    ``tabelle(name)`` gibt die Zeilen einer Tabelle von außen, jede ein
-    ``dict`` mit denselben Spalten.
-    Eine verletzte Regel ist :class:`TeilFehler`, ein Fehler im Text
-    :class:`TextFehler` mit seiner Zeile.
+    ``table(name)`` returns the rows of a table from outside, each a ``dict``
+    with the same columns. Raises :class:`Refusal` or :class:`TextError`.
     """
-    werte, warnungen, bekannt = {}, [], set()
-    eingaben = eingaben or {}
+    values, warnings, known = {}, [], set()
+    inputs, table = inputs or {}, table or no_table
 
-    def tu(nr, wort, rest):
+    def do(nr, word, rest):
         try:
-            anweisung(wort, rest, werte, eingaben, tabelle, warnungen)
-        except TextFehler as e:
-            raise TextFehler(f"Zeile {nr}: {e}") from None
-        if wort == "field":
-            bekannt.add(rest.partition(":")[0])
+            statement(word, rest, values, inputs, table, warnings)
+        except TextError as e:
+            raise e.at(nr) from None
+        if word == "field":
+            known.add(rest.partition(":")[0])
 
-    laufen(baum(anweisungen(quelle)), werte, tu, tabelle)
-    if fremd := sorted(set(eingaben) - bekannt):
-        raise TeilFehler("Unbekannte Eingaben: " + ", ".join(fremd))
-    return werte, warnungen
+    run(tree(statements(text)), values, do, table)
+    if unknown := sorted(set(inputs) - known):
+        raise Refusal(code="unknown_input", names=unknown)
+    return values, warnings
 
 
-@begrenzt
-def felder(anweisungen_, tabelle=_keine_tabelle,
-           eingaben: dict | None = None) -> list:
-    """Die Eingabefelder, auch wo der Text noch nichts ergibt::
+@limited
+def fields(text, inputs: dict | None = None, table=None) -> list:
+    """The inputs a text asks for, in its order, also where it gives no
+    values yet::
 
-        {name, art, leer, vorgabe, label[, wahl][, bereich]}
+        {name, type, optional, default, label[, options][, range]
+         [, columns]}
+        range: {min, max, min_excluded, max_excluded}
 
-    ``anweisungen_`` ist ein Text oder seine ``(Nummer, Wort, Rest)``. Mit
-    den bisherigen ``eingaben`` stimmen auch Auswahl, Vorgabe und Bereich,
-    die von einem Feld davor abhängen; was davon (noch) nicht zu rechnen
-    ist, ist leer. Regeln werden nicht geprüft.
+    Options, default and range fit the ``inputs`` given so far; what cannot be
+    computed (yet) is empty. Rules are not checked. ``text`` may also be its
+    ``(line, word, rest)``.
     """
-    if isinstance(anweisungen_, str):
-        anweisungen_ = anweisungen(anweisungen_)
-    out, werte, offen = [], {}, False
-    for nr, wort, rest, innen in baum(anweisungen_):
-        if wort in ("check", "warn"):
+    statements_ = statements(text) if isinstance(text, str) else text
+    inputs, table = inputs or {}, table or no_table
+    out, values, unsettled = [], {}, False
+    for nr, word, rest, inside in tree(statements_):
+        if word in ("check", "warn"):
             continue
-        arbeit(5 + len(rest) / 20, nr)
-        if innen is not None:           # Felder stehen nicht darin
+        work(5 + len(rest) / 20, nr)
+        if inside is not None:          # fields do not stand in it
             try:
-                laufen([(nr, wort, rest, [k for k in innen
-                                          if k[1] not in ("check", "warn")])],
-                       werte, lambda _n, w, r: anweisung(
-                           w, r, werte, {}, tabelle, []), tabelle)
-            except TeilFehler:
-                offen = True
+                run([(nr, word, rest, [k for k in inside
+                                       if k[1] not in ("check", "warn")])],
+                    values, lambda _n, w, r: statement(
+                        w, r, values, {}, table, []), table)
+            except PartParamError:
+                unsettled = True
             continue
-        if wort != "field":
-            name = re.match(NAME, rest)[0] if re.match(NAME, rest) else ""
+        if word != "field":
+            m = re.match(NAME, rest)
             try:
-                anweisung(wort, rest, werte, {}, tabelle, [])
-            except TextFehler as e:
-                if wort == "rows":
-                    raise TextFehler(f"Zeile {nr}: {e}") from None
-                offen = True
-                werte[name] = None
+                statement(word, rest, values, {}, table, [])
+            except TextError as e:
+                if word == "rows":
+                    raise e.at(nr) from None
+                unsettled = True
+                values[m[0] if m else ""] = None
             continue
         try:
-            f = feld(rest, werte, tabelle)
-        except TextFehler as e:
-            m = re.match(MUSTER["field"], rest)
-            if not offen or not m or m[2] not in ARTEN:
-                raise TextFehler(f"Zeile {nr}: {e}") from None
+            f = field(rest, values, table)
+        except TextError as e:
+            m = re.match(STATEMENTS["field"], rest)
+            if not unsettled or not m or m[2] not in TYPES:
+                raise e.at(nr) from None
             label = re.search(r'"([^"]*)"$', rest)
-            f = {"name": m[1], "art": m[2], "leer": bool(m[4]),
-                 "vorgabe": None, "label": label[1] if label else m[1]}
-            if m[2] == "choice":
-                f["wahl"] = []
+            f = {"name": m[1], "type": m[2], "optional": bool(m[4]),
+                 "default": None, "label": label[1] if label else m[1]}
+            if m[2] in ("choice", "rows"):
+                f["options" if m[2] == "choice" else "columns"] = []
         out.append(f)
         try:
-            werte[f["name"]] = _wert(f, eingaben or {})
-        except TeilFehler:
-            werte[f["name"]] = None
-        offen = offen or werte[f["name"]] is None
+            values[f["name"]] = _value(f, inputs)
+        except PartParamError:
+            values[f["name"]] = None
+        unsettled = unsettled or values[f["name"]] is None
     return out

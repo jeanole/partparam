@@ -440,15 +440,16 @@ partparam examples/sleeve.partparam --set l=11 --json 2>/dev/null
 ```
 
 ```text
-{"error": {"kind": "refusal", "line": null, "message": "A collar of 6 mm is too thick for a length of 11 mm."}}
+{"error": {"kind": "refusal", "code": "check", "line": null, "field": null, "message": "A collar of 6 mm is too thick for a length of 11 mm."}}
 ```
 
-`kind` is `refusal`, `text` (the text is wrong, `line` says where) or `file`.
+`kind` is `refusal`, `text` (the text is wrong, `line` says where) or `file`. `code` says
+what is wrong in one word that does not change, `field` which input a refusal is about.
 
 ## Python
 
 ```python
-from partparam_en import Refusal, TextError, fields, resolve
+from partparam import Refusal, TextError, fields, resolve
 
 text = """
 field size: choice(threads.Size) = "T 10" "Thread"
@@ -477,8 +478,39 @@ try:
     resolve("let a = 1\nlet b = c")
 except TextError as e:
     assert (e.line, str(e)) == (2, "Line 2: 'c' is not known")
+    assert (e.kind, e.code, e.params) == ("text", "name", {"name": "c"})
 ```
 
 `Refusal` and `TextError` are both a `PartParamError`. A field with a range also
 has the key `range`: `min`, `max`, `min_excluded`, `max_excluded`. A field
 `rows(…)` has `columns`, each described like a field.
+
+### Messages in another language
+
+An error has a `code` and in `params` the values of its message
+([what else](../SPEC.md#what-an-error-carries)). `say` puts them into your words:
+
+```python
+from partparam import MESSAGES, PartParamError, resolve, say
+
+FRENCH = {**MESSAGES,
+          "line": "Ligne {line} : {message}",
+          "name": "« {name} » est inconnu",
+          "required": "{label} manque."}
+
+try:
+    resolve('field l: length "Longueur"')
+except PartParamError as e:
+    assert (e.code, e.field) == ("required", "l")
+    assert say(e, FRENCH) == "Longueur manque."
+
+try:
+    resolve("let b = c")
+except PartParamError as e:
+    assert say(e, FRENCH) == "Ligne 1 : « c » est inconnu"
+```
+
+`MESSAGES` holds every code with its English message: a format string, or a function
+of `params` where a list has to be joined. A program that speaks only one other language
+can put its texts into `MESSAGES` once instead; `str(error)` then has them. The message
+of a `check` is what the author wrote, in any case.

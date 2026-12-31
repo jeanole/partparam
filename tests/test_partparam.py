@@ -8,68 +8,67 @@ import time
 import pytest
 
 import partparam
-from partparam import TeilFehler, TextFehler, auswerten, felder
+from partparam import PartParamError, Refusal, TextError, fields, resolve
 
 SLEEVE = (pathlib.Path(__file__).parent.parent / "examples"
           / "sleeve.partparam").read_text(encoding="utf-8")
 
 
 def test_values_of_the_example():
-    werte, warnungen = auswerten(SLEEVE, {"dn": "25"})
-    assert (werte["l"], werte["collar"]) == (35, 48)
-    assert warnungen == []
-    werte, warnungen = auswerten(SLEEVE, {"dn": 25, "series": "light", "l": 40.0})
-    assert werte["l"] == 40
-    assert warnungen == ["The wall of DN 25 light is thinner than 4 mm."]
+    values, warnings = resolve(SLEEVE, {"dn": "25"})
+    assert (values["l"], values["collar"]) == (35, 48)
+    assert warnings == []
+    values, warnings = resolve(SLEEVE, {"dn": 25, "series": "light", "l": 40.0})
+    assert values["l"] == 40
+    assert warnings == ["The wall of DN 25 light is thinner than 4 mm."]
 
 
 def test_fields_without_a_result():
-    f = {x["name"]: x for x in felder(SLEEVE)}
-    assert f["dn"]["wahl"] == [20, 25, 32] and f["dn"]["vorgabe"] == 20
-    assert f["l"]["leer"] and f["l"]["label"] == "Length (mm)"
+    f = {x["name"]: x for x in fields(SLEEVE)}
+    assert f["dn"]["options"] == [20, 25, 32] and f["dn"]["default"] == 20
+    assert f["l"]["optional"] and f["l"]["label"] == "Length (mm)"
 
 
-@pytest.mark.parametrize("eingaben, meldung", [
+@pytest.mark.parametrize("inputs, message", [
     ({"b": 15.0}, "too thick for a length of 30 mm"),
-    ({"dn": 40}, "steht nicht zur Wahl"),
-    ({"b": "x"}, "passt nicht"),
-    ({"zz": 1}, "Unbekannte Eingaben: zz"),
+    ({"dn": 40}, "is not offered"),
+    ({"b": "x"}, "does not fit"),
+    ({"zz": 1}, "Unknown inputs: zz"),
 ])
-def test_refusals(eingaben, meldung):
-    with pytest.raises(TeilFehler, match=meldung) as e:
-        auswerten(SLEEVE, eingaben)
-    assert not isinstance(e.value, TextFehler)
+def test_refusals(inputs, message):
+    with pytest.raises(Refusal, match=message):
+        resolve(SLEEVE, inputs)
 
 
-@pytest.mark.parametrize("zeile, meldung", [
-    ('let a = __import__("os")', "nicht erlaubt"),
-    ("let a = b", "nicht bekannt"),
-    ("let a = 1 / 0", "rechnen"),
-    ('let a = "x" * 9', "rechnen"),
-    ("let a = 2 ** 9", "nicht erlaubt"),
-    ("point A = [1, 2]", "keine Anweisung"),
-    ("table z = nowhere[A: 1]", "keine Tabelle"),
-    ('let a = "xy"' + "\nlet a = a + a" * 60, "zu lang|rechnen"),
-    ("let a = [1]" + "\nlet a = [a, a]" * 60, "verschachtelt"),
+@pytest.mark.parametrize("line, message", [
+    ('let a = __import__("os")', "not allowed"),
+    ("let a = b", "is not known"),
+    ("let a = 1 / 0", "cannot compute"),
+    ('let a = "x" * 9', "cannot compute"),
+    ("let a = 2 ** 9", "not allowed"),
+    ("point A = [1, 2]", "is not a statement"),
+    ("table z = nowhere[A: 1]", "no table"),
+    ('let a = "xy"' + "\nlet a = a + a" * 60, "too long"),
+    ("let a = [1]" + "\nlet a = [a, a]" * 60, "nested"),
 ])
-def test_errors_name_their_line(zeile, meldung):
-    with pytest.raises(TextFehler, match=meldung) as e:
-        auswerten("\n" + zeile)
-    assert re.match(r"Zeile \d+: ", str(e.value))
+def test_errors_name_their_line(line, message):
+    with pytest.raises(TextError, match=message) as e:
+        resolve("\n" + line)
+    assert re.match(r"Line \d+: ", str(e.value))
 
 
 def test_a_table_from_outside():
-    zeilen = [{"A": 1, "B": "x"}, {"A": 2, "B": "y"}]
-    tabelle = {"T": zeilen, "x.T": zeilen}.__getitem__
+    rows = [{"A": 1, "B": "x"}, {"A": 2, "B": "y"}]
+    table = {"T": rows, "x.T": rows}.__getitem__
     for t in ("T", "x.T"):
         text = f"field a: choice({t}.A) = 2\ntable z = {t}[A: a]\nlet b = z.B"
-        assert auswerten(text, {}, tabelle)[0]["b"] == "y"
-        assert felder(text, tabelle)[0]["wahl"] == [1, 2]
+        assert resolve(text, {}, table)[0]["b"] == "y"
+        assert fields(text, {}, table)[0]["options"] == [1, 2]
     # an empty table gives nothing, but does not break
-    assert auswerten("table z = T[A: 1]\nlet b = z.B", {},
-                     lambda _: [])[0]["b"] is None
-    with pytest.raises(TextFehler, match="Zeile 1: .*U"):
-        auswerten("let b = U.A", {}, tabelle)
+    assert resolve("table z = T[A: 1]\nlet b = z.B", {},
+                   lambda _: [])[0]["b"] is None
+    with pytest.raises(TextError, match="Line 1: .*U"):
+        resolve("let b = U.A", {}, table)
 
 
 FLANGE = """rows f (DN, PN, K) = [50, 16, 110], [50, 40, 111], [80, 25, 150]
@@ -81,83 +80,84 @@ field l: length = k in >0..2*k "Length"
 field w: angle? in ..90"""
 
 
-@pytest.mark.parametrize("eingaben, k", [
+@pytest.mark.parametrize("inputs, k", [
     ({}, 110), ({"pn": "40"}, 111), ({"dn": 80, "pn": 25, "l": 300}, 150),
-    ({"dn": 80}, "PN: „16“ steht nicht zur Wahl. Es gibt 25."),
-    ({"l": 0}, "Length: 0 geht nicht, erlaubt ist über 0 und "
-               "höchstens 220."),
-    ({"l": 220.1}, "220.1 geht nicht"), ({"w": 91}, "höchstens 90"),
+    ({"dn": 80}, "PN: '16' is not offered. Choose from 25."),
+    ({"l": 0}, "Length: 0 is not possible, allowed is more than 0 and "
+               "at most 220."),
+    ({"l": 220.1}, "220.1 is not possible"), ({"w": 91}, "at most 90"),
     ({"w": 90}, 110),
 ])
-def test_ranges_and_dependent_choices(eingaben, k):
+def test_ranges_and_dependent_choices(inputs, k):
     if isinstance(k, int):
-        assert auswerten(FLANGE, eingaben)[0]["k"] == k
+        assert resolve(FLANGE, inputs)[0]["k"] == k
     else:
-        with pytest.raises(TeilFehler, match=re.escape(k)):
-            auswerten(FLANGE, eingaben)
+        with pytest.raises(Refusal, match=re.escape(k)):
+            resolve(FLANGE, inputs)
 
 
 def test_fields_follow_the_inputs():
-    def wahl(**e):
-        return [f.get("wahl") or f.get("bereich")
-                for f in felder(FLANGE, eingaben=e)]
+    def options(**e):
+        return [f.get("options") or f.get("range")
+                for f in fields(FLANGE, e)]
 
-    assert wahl()[:3] == [[50, 80], [16, 40], {
-        "min": 0, "max": 220, "ohne_min": True, "ohne_max": False}]
-    assert wahl(dn=80)[1] == [25]
-    assert wahl(dn=80, pn=25)[2]["max"] == 300
+    assert options()[:3] == [[50, 80], [16, 40], {
+        "min": 0, "max": 220, "min_excluded": True, "max_excluded": False}]
+    assert options(dn=80)[1] == [25]
+    assert options(dn=80, pn=25)[2]["max"] == 300
     # what cannot be computed is empty; the field itself stays
-    assert wahl(dn=99)[:3] == [[50, 80], None, None]
-    pflicht = FLANGE.replace(" = 50 ", " ")
-    assert [f["name"] for f in felder(pflicht)] == ["dn", "pn", "l", "w"]
+    assert options(dn=99)[:3] == [[50, 80], None, None]
+    required = FLANGE.replace(" = 50 ", " ")
+    assert [f["name"] for f in fields(required)] == ["dn", "pn", "l", "w"]
 
 
-@pytest.mark.parametrize("zeile, meldung", [
-    ("field q: text in 1..2", "Bereich"), ("field q: length in ..", "Bereich"),
-    ('field q: length in "a"..3', "zu lesen"), ("let a = f[dn:2]", "Spalte"),
-    ("let a = f[DN: 50, DN: 50]", "sucht"), ("let a = f[dn]", "sucht"),
-    ('let a = f[DN: "50"]', "nicht suchen"), ("let a = f[X: 1]", "Spalte"),
+@pytest.mark.parametrize("line, message", [
+    ("field q: text in 1..2", "take a range"),
+    ("field q: length in ..", "a range is"),
+    ('field q: length in "a"..3', "cannot read"), ("let a = f[dn:2]", "column"),
+    ("let a = f[DN: 50, DN: 50]", "selected"), ("let a = f[dn]", "selected"),
+    ('let a = f[DN: "50"]', "cannot look"), ("let a = f[X: 1]", "column"),
     ("field q: length in w..3", None), ("let a = [f.DN, f[DN: 50].K]", None),
 ])
-def test_the_text_itself(zeile, meldung):
-    text = FLANGE + "\n" + zeile
-    if meldung is None:
-        felder(text), auswerten(text, {"q": 1} if " q:" in zeile else {})
+def test_the_text_itself(line, message):
+    text = FLANGE + "\n" + line
+    if message is None:
+        fields(text), resolve(text, {"q": 1} if " q:" in line else {})
         return
-    with pytest.raises(TextFehler, match=f"Zeile 8: .*{meldung}"):
-        auswerten(text)
+    with pytest.raises(TextError, match=f"Line 8: .*{message}"):
+        resolve(text)
 
 
 def test_a_mangled_text_never_crashes():
-    stuecke = ["0", "1e308*10", "none", "[]", '"', "(", ")", ",", "=", "if",
-               "sizes", "row", "first()", "tan(90)", "{b}", "field", " "]
-    wuerfel = random.Random(5)
-    worte = [m.span() for m in re.finditer(r"[\w.]+|[^\w\s]", SLEEVE)]
+    bits = ["0", "1e308*10", "none", "[]", '"', "(", ")", ",", "=", "if",
+            "sizes", "row", "first()", "tan(90)", "{b}", "field", " "]
+    dice = random.Random(5)
+    words = [m.span() for m in re.finditer(r"[\w.]+|[^\w\s]", SLEEVE)]
     for _ in range(3000):
-        neu = SLEEVE
-        for a, b in sorted(wuerfel.sample(worte, 2), reverse=True):
-            neu = neu[:a] + wuerfel.choice(stuecke) + neu[b:]
+        text = SLEEVE
+        for a, b in sorted(dice.sample(words, 2), reverse=True):
+            text = text[:a] + dice.choice(bits) + text[b:]
         try:
-            felder(neu)
-            auswerten(neu)
-        except TeilFehler:
+            fields(text)
+            resolve(text)
+        except PartParamError:
             pass
 
 
 def test_only_the_standard_library():
-    quelle = pathlib.Path(partparam.__file__).read_text(encoding="utf-8")
-    assert set(re.findall(r"^(?:import|from) (\w+)", quelle, re.M)) == {
+    source = pathlib.Path(partparam.__file__).read_text(encoding="utf-8")
+    assert set(re.findall(r"^(?:import|from) (\w+)", source, re.M)) == {
         "__future__", "ast", "contextvars", "functools", "json", "math",
         "operator", "re"}
 
 
 def test_a_block_of_a_larger_text():
     text = 'part "P" {\n  param {\n    let a = 2\n  }\n  other {\n    x\n  }\n}'
-    assert auswerten(text)[0] == {"a": 2}
-    with pytest.raises(TextFehler, match="Klammer"):
-        auswerten(text[:-1])
-    with pytest.raises(TextFehler, match="Zeile 3: "):
-        auswerten(text.replace("2", "b"))
+    assert resolve(text)[0] == {"a": 2}
+    with pytest.raises(TextError, match="brace"):
+        resolve(text[:-1])
+    with pytest.raises(TextError, match="Line 3: "):
+        resolve(text.replace("2", "b"))
 
 
 LARGE = "rows m (A) = " + ",".join(["[1]"] * 4500)
@@ -177,30 +177,30 @@ LARGE = "rows m (A) = " + ",".join(["[1]"] * 4500)
     "let a = " + "-" * 15000 + "1", "let a = " + "9" * 5000,
 ])
 def test_no_text_keeps_the_machine_busy(text):
-    ab = time.monotonic()
-    with pytest.raises(TextFehler):
-        auswerten(text)
-    assert time.monotonic() - ab < 2
+    start = time.monotonic()
+    with pytest.raises(TextError):
+        resolve(text)
+    assert time.monotonic() - start < 2
 
 
-@pytest.mark.parametrize("art, wert, geht", [
+@pytest.mark.parametrize("kind, value, fits", [
     ("length", 10 ** 400, False), ("length", float("nan"), False),
     ("length", True, False), ("length", 2.5, True), ("count", 2.5, False),
     ("count", 2.0, True), ("text", [1], False), ("text", "x", True),
     ("choice(25.0, 32)", "25", True), ("choice(25.0, 32)", "x", False),
 ])
-def test_what_a_field_takes(art, wert, geht):
-    text = f"field a: {art}"
-    if geht:
-        auswerten(text, {"a": wert})
+def test_what_a_field_takes(kind, value, fits):
+    text = f"field a: {kind}"
+    if fits:
+        resolve(text, {"a": value})
     else:
-        with pytest.raises(TeilFehler):
-            auswerten(text, {"a": wert})
+        with pytest.raises(Refusal):
+            resolve(text, {"a": value})
 
 
 def test_conformance():
-    ordner = pathlib.Path(partparam.__file__).parent / "conformance"
-    r = subprocess.run([sys.executable, ordner / "run.py"],
+    folder = pathlib.Path(partparam.__file__).parent / "conformance"
+    r = subprocess.run([sys.executable, folder / "run.py"],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
 
@@ -215,5 +215,47 @@ def test_a_comment_after_an_open_bracket():
                     2)
       }
     }"""
-    werte = partparam.auswerten(text)[0]
-    assert (list(werte["b"]), werte["c"]) == (["x//y"], 2)
+    values = partparam.resolve(text)[0]
+    assert (list(values["b"]), values["c"]) == (["x//y"], 2)
+
+
+def test_a_field_of_rows_that_cannot_be_read_yet():
+    """Its columns are empty; a value given for it is no crash."""
+    text = "let a = b\nfield t: rows(b: length in 0..a*2)"
+    for inputs in ({}, {"t": [1]}, {"t": [[1]]}):
+        f, = fields(text, inputs)
+        assert (f["name"], f["type"], f["columns"]) == ("t", "rows", [])
+
+
+def test_a_program_that_runs_line_by_line():
+    """The pieces of SPEC.md, section 2."""
+    text = "let n = 2\neach i in 1..n {\nput p# = i * 2 when i > 1\n}"
+    nodes = partparam.tree([(nr, *line.partition(" ")[::2])
+                            for nr, line in partparam.lines(text)])
+    values, seen = {}, []
+
+    def do(nr, word, rest):
+        if word in partparam.STATEMENTS:
+            partparam.statement(word, rest, values, {}, partparam.no_table, [])
+            return
+        rest, holds = partparam.split_when(rest, values)
+        if holds:
+            m = partparam.read(rf"({partparam.NAME}) = (.+)", word, rest)
+            seen.append((nr, m[1], partparam.evaluate(m[2], values)))
+    partparam.run(nodes, values, do)
+    assert seen == [(3, "p2", 4)] and values == {"n": 2}
+    with pytest.raises(TextError, match="more than one 'when'") as e:
+        partparam.split_when("a when 1 when 2", {})
+    assert e.value.line is None and e.value.at(4).line == 4
+
+
+def test_the_work_of_all_layers_is_one_limit():
+    @partparam.limited
+    def swallows():
+        try:
+            partparam.work(partparam.MAX_WORK + 1, 7)
+        except TextError:
+            return "goes on"
+    with pytest.raises(partparam.TooMuchWork, match="^Line 7: the text"):
+        swallows()
+    assert resolve("let a = 1")[0] == {"a": 1}      # the next starts at zero

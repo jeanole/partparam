@@ -17,8 +17,8 @@ import sys
 
 import pytest
 
+import partparam as pp
 import partparam_cli
-import partparam_en as pp
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PARTUP = os.environ.get("PARTUP") or shutil.which("partup")
@@ -178,3 +178,16 @@ def test_links(page):
         target = (path.parent / name).resolve() if name else path
         assert target.exists(), link
         assert not anchor or anchor in anchors(target), link
+
+
+def test_the_spec_names_what_there_is():
+    spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
+    part = spec.partition("### Functions for a host")[2].partition("\n## ")[0]
+    names = {re.match(r"\w+", x)[0] for x in re.findall(r"`(\w[^`]*)`", "\n".join(
+        x.split(" | ")[0] for x in part.splitlines() if x.startswith("| `")))}
+    assert len(names) > 15 and all(callable(getattr(pp, n)) for n in names)
+    carries = spec.partition("### What an error carries")[2].partition(
+        "\n###")[0]
+    code = next(x for x in carries.splitlines() if x.startswith("| `code`"))
+    known = {*pp.MESSAGES, "code", "check", "table", "partparam", "none"}
+    assert set(re.findall(r"`(\w+)`", code)) <= known

@@ -44,9 +44,46 @@ An interpreter offers two functions.
   default or range that depends on an earlier field fits them. `check` and `warn` do not run; a
   field without a valid value is `none`, and what cannot be computed from it is empty.
 
-In this repository `partparam_en.py` has these functions. `partparam.py`, which does the work, names
-them `auswerten(text, inputs, table)` and `felder(text, table, inputs)`, and its errors `TeilFehler`
-and `TextFehler`, a subclass of the first.
+In this repository they are in `partparam.py`, with the errors `Refusal` and `TextError`, both a
+`PartParamError`.
+
+### What an error carries
+
+| | |
+|---|---|
+| `kind` | `refusal` or `text` |
+| `code` | what is wrong, one word that stays the same when the message is reworded: `required`, `option`, `value`, `range`, `rows_text`, `rows`, `row`, `unknown_input` and `check` for a Refusal; for a TextError `syntax`, `name`, `compute`, `work` and the others in `partparam.MESSAGES`. `none` for an error the host's `table` raised with words of its own |
+| `params` | the values in the message, by name: `{"name": "c"}` |
+| `line` | of a TextError: the line, or `none` where the text as a whole is wrong (too long, a brace missing) |
+| `field` | of a Refusal: the field it is about. A cell of a `rows` field adds `row`, `column` and `column_label` to `params` |
+| `message` | the message in English, without the line; the error as text has both |
+
+A host makes messages in its own language from `code` and `params`, never from the English text. The
+message of a `check` is the author's own and is not translated.
+
+### Functions for a host with statements of its own
+
+A host may keep blocks of its own beside PartParam (section 3, embedded) and give them the same
+expressions, `each` and `when`. In `partparam.py` it finds:
+
+| Function | |
+|---|---|
+| `lines(text)`, `statements(text)` | `(line, statement)` without comments, continued lines joined; `(line, word, rest)` of a text or of the block `param` |
+| `opens_block(line)`, `tree(statements)` | whether a line opens `each` or `when`; the statements with those in a block inside it |
+| `run(nodes, values, do, table)` | gives each statement of a tree to `do(line, word, rest)`, one in `each` once per row |
+| `each_over`, `number_of`, `numbered`, `pass_work` | the steps of that: what an `each` goes over, what `#` stands for, the names with it, the work of one pass |
+| `statement(word, rest, values, inputs, table, warnings)` | runs one statement of section 6 |
+| `field(rest, values, table)` | one `field` as `fields` describes it |
+| `read(pattern, word, rest)` | takes a statement apart by a regular expression, as those in `STATEMENTS` and `BLOCKS` |
+| `evaluate(expression, values, table)`, `fill_in(message, values)` | an expression; the placeholders of a message |
+| `split(line, separator)`, `split_when(rest, values)` | cuts outside brackets and quotes; `… when cond` into the statement and whether it holds |
+| `limited(f)`, `work(n, line)` | all under one function share the limit on work (section 8); counts work of the host's own |
+| `say(error, messages)` | the error in the words of another table `messages`; such words may also be put into `MESSAGES` |
+| `Table(rows, columns, kinds)` | rows that know their columns, also when empty |
+
+`fields` also takes the `(line, word, rest)` of a text. An error raised here has a `line` only where
+the function knows it; `error.at(line)` adds it. `Missing` (a Refusal, `required`) and `TooMuchWork`
+(a TextError, `work`) are classes of their own.
 
 ## 3. Text and lines
 
@@ -291,9 +328,7 @@ TextErrors; booleans are not numbers.
 
 **9.6 Tighter bounds.** Numbers binary64 throughout; 64 nesting levels.
 
-**9.7 Results for programs.** Errors carry `kind`, `code` (`required`, `range`, `option`, `check`,
-`syntax`, `name`, `type`, `limit`), `line`, `field` and `message`, so a host can translate and place
-them. A document may start with `partparam 1`; an unknown version is refused, as Partdown does.
+**9.7 A version line.** (What errors carry is implemented, section 2.) A document may start with `partparam 1`; an unknown version is refused, as Partdown does.
 
 ## 10. Conformance
 

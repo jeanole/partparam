@@ -122,7 +122,7 @@ Series: 'light' is not offered. Choose from heavy.
 this as data. In Python:
 
 ```python
-from partparam_en import fields, resolve
+from partparam import fields, resolve
 
 with open("examples/sleeve.partparam", encoding="utf-8") as f:
     text = f.read()
@@ -169,21 +169,24 @@ values are for, so any program that takes numbers by name can use them.
 
 ## Where it stands
 
-Early draft, version 0.2. The language may still change.
+Early draft, version 0.3. The language may still change.
 
 - **Works:** everything in the table above. `conformance/` holds 44 cases an
   interpreter has to meet.
 - **Specified, not built:** fields that appear only under a condition, labels for
   options, free text made from values, a stricter reader. [`SPEC.md`](SPEC.md) lists
   them in section 9.
+- **New in 0.3:** the interpreter itself is English and the module `partparam_en`
+  is gone: import `resolve`, `fields` and the errors from `partparam`. Its other
+  functions have new names ([list](SPEC.md#functions-for-a-host-with-statements-of-its-own)).
+  An error carries a `code` and the values in its message
+  ([more](docs/reference.md#python)). The language, its values and its messages are
+  those of 0.2.
 - **New in 0.2:** tables as an input, `each`, `when` and `add`, values over rows,
   and one limit on the work of a whole text. Texts for 0.1 give the same values.
 - **What it does not do:** draw or build anything, read units (`6 mm`), loop
   without end, or define functions. A table does not get into a Partdown part yet
   ([why](docs/open-questions.md#8-how-do-rows-get-into-the-part)).
-- **German inside:** the interpreter, `partparam.py`, has German names and
-  messages. `partparam_en.py` and the command put English ones over it. The
-  language itself is English.
 
 ## Take part
 
