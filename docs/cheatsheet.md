@@ -56,14 +56,15 @@ any all join number`.
    on both sides of the `:` before a message.
 3. Declare before use, top to bottom.
 4. No units: mm and degrees. No `%`, `**` or functions of your own. Repeating goes
-   over rows, a list or `1..n` only, at most 200.
+   over rows, a list or `1..n` only. An input, `add` and `1..n` stop at 200.
 5. `check` and `warn` state what must **hold**, not what is wrong.
 6. An optional field (`?`) is `none` when empty. Complete it with
    `let l = first(l, row.L)`, never with `or`.
 7. Text is not number: `1 == "1"` is false. Keep one kind per column.
 8. A default with `in` or `if` stands in round brackets.
 9. Name the values exactly like the `param` of the Partdown file.
-10. A `let` inside `each` is gone after it. Collect with `add`.
+10. A `let` inside `each` is gone after it. Collect with `add`. A `rows(…)` field
+    that may stay empty needs the default `= []`; it takes no `?`.
 11. A list or table cannot become a `param` of a Partdown file, only a number.
 12. Units, fields that appear only sometimes: not possible yet. Say so; do not
     invent syntax.

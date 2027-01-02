@@ -152,6 +152,14 @@ field taps: rows(angle: angle "Angle (deg)") "Taps"
 ```
 
 A default is a list of rows: `field taps: rows(angle: angle) = [[0], [90]]`.
+Without one the field must be given. Where a part may have none, write `= []`:
+
+```partparam
+field taps: rows(angle: angle "Angle (deg)") = [] "Taps"
+let n = len(taps)                             // -> 0
+```
+
+At most 200 rows are taken. Typed numbers may have a decimal comma: `0,5; 90`.
 
 ## rows
 
@@ -250,7 +258,10 @@ each i in 1..3 {
 let z = holes.z                               // -> [10, 20, 30]
 ```
 
-Repetitions are limited: 200 rows, and a fixed amount of work for a whole text.
+Repetitions are limited: an input and a table made by `add` have at most 200
+rows, `1..n` goes up to 200 numbers, and a whole text has a fixed amount of work.
+A table from `rows` or outside may be longer
+([all limits](../SPEC.md#8-safety-and-limits)).
 There is no loop that could go on for ever.
 
 ```partparam
@@ -445,6 +456,7 @@ partparam examples/sleeve.partparam --set l=11 --json 2>/dev/null
 
 `kind` is `refusal`, `text` (the text is wrong, `line` says where) or `file`. `code` says
 what is wrong in one word that does not change, `field` which input a refusal is about.
+What does not apply is `null`, as `code` is for a `file` and for a refusal by `--for`.
 
 ## Python
 

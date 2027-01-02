@@ -1,4 +1,4 @@
-# PartParam: specification (draft 0.2)
+# PartParam: specification (draft 0.3)
 
 PartParam turns a few inputs and some tables into the named values of a part: fields, lookups,
 formulas and rules. It draws nothing and builds nothing.
@@ -210,7 +210,8 @@ hides an external table of the same name.
 arguments or one non-empty list), `first`, `round(x)`, `round(x, n)`. `round` works on the binary
 value, ties to even: `round(2.5)` is 2, `round(3.5)` is 4, `round(2.675, 2)` is 2.67. Nothing else
 rounds implicitly; a format only affects the message. `floor(x)`, `len(list)`, `sum any all` over a
-list, `join(", ", list)` a text of its entries, `number("33")` the number in a text or `none`.
+list, `join(", ", list)` a text of its entries, `number("33")` the number in a text (also `"3,5"`) or
+`none`.
 
 ## 6. Statements, order and names
 
@@ -223,7 +224,7 @@ one space.
   that reads as an equal number matches too (`"25"` finds `25.0`).
 - A range holds for input and default, both ends included; `>` before the lower or `<` before the
   upper end excludes it. Its ends are numbers and may be computed; an end that is `none` does not
-  bound. A default with `in` or `if` stands in parentheses.
+  bound. Only `length`, `angle` and `count` take a range. A default with `in` or `if` stands in parentheses.
 - A choice offers each value once. It may depend on an earlier field:
   `field pn: choice(f[DN: dn].PN) = 16`. Where nothing matches it offers nothing. A value no longer
   offered is refused, never replaced.
@@ -237,7 +238,8 @@ one space.
 
 **Tables as input.** `field taps: rows(angle: angle "Angle", depth: length?) "Taps"` takes a list of
 rows: maps from column to value, lists in the order of the columns, or text, `0 / 15; 90` or the same
-list as JSON. Each cell is validated like a field, with "row n" in the message. Every row gets its
+list as JSON. In text a number may have a decimal comma. No rows is a valid input, `[]`; without a
+default a missing one is refused. Each cell is validated like a field, with "row n" in the message. Every row gets its
 number as the column `nr`, from 1; an `nr` in the input is ignored.
 
 **add** appends a row to a table; the first `add` makes it. It numbers the rows as `nr`
@@ -259,7 +261,7 @@ against its columns.
 
 | Rule | Written as | When violated |
 |---|---|---|
-| required | a field without default and `?` | refusal "<label> missing" |
+| required | a field without default and `?` | refusal "<label> is missing." |
 | kind | `length angle count` want a finite number, `text` a text | refusal naming the label |
 | range | `in 50..150` | refusal naming label, value and what is allowed |
 | offered values | `choice(...)` | refusal naming label, value and what is offered |

@@ -33,7 +33,7 @@ so that there is something to disagree with.
 ## 5. Text made from values
 
 - *Today:* a designation such as `Sleeve 25 x 35` needs a detour, `join(" x ",
-  [dn, l])`; numbers do not turn into text by themselves.
+  [dn, l])`, or a text cell of `add`; numbers do not turn into text by themselves.
 - *Proposed:* `let spec = text("Sleeve {dn} x {l:g}")`.
 - *Question:* who reads it? A Partdown parameter cannot be a text.
 
