@@ -169,13 +169,16 @@ values are for, so any program that takes numbers by name can use them.
 
 ## Where it stands
 
-Early draft, version 0.3. The language may still change.
+Early draft, version 0.4. The language may still change.
 
-- **Works:** everything in the table above. `conformance/` holds 44 cases an
+- **Works:** everything in the table above. `conformance/` holds 51 cases an
   interpreter has to meet.
 - **Specified, not built:** fields that appear only under a condition, labels for
   options, free text made from values, a stricter reader. [`SPEC.md`](SPEC.md) lists
   them in section 9.
+- **New in 0.4:** `root`, the smallest value at which a formula is zero; `split`, a
+  list typed as text taken apart; `asin acos atan2 ceil` and `pi`. Texts for 0.3
+  give the same values.
 - **New in 0.3:** the interpreter itself is English and the module `partparam_en`
   is gone: import `resolve`, `fields` and the errors from `partparam`. Its other
   functions have new names ([list](SPEC.md#functions-for-a-host-with-statements-of-its-own)).

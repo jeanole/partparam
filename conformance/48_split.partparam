@@ -1,0 +1,10 @@
+// today | {"bores": "30/0/10, 45/90 8;; "} | ok {"n": 2, "z": [30, 45], "d": [10, 8]}
+field bores: text = "" "Bores"
+each b in split(bores, ",;") {
+  let w = split(b, "/ ")
+  check len(w) == 3 : "Bore {b} is not three numbers."
+  add holes (z: number(w[0]), angle: number(w[1]), d: number(w[2]))
+}
+let n = len(holes)
+let z = holes.z
+let d = holes.d

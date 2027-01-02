@@ -1,0 +1,5 @@
+// today | {} | ok {"a": 2, "b": 5, "c": 3, "d": null}
+let a = root(x - 2 for x in [2, 5])
+let b = root(x - 5 for x in [2, 5])
+let c = root(x - 3 for x in [3, 3])
+let d = root(x - 3 for x in [4, 4])

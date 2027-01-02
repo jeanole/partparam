@@ -45,8 +45,8 @@ let depths = bores.depth                      // -> [15, 12]
 
 These are all the statements: `rows field table let check warn add`, and the
 blocks `each … in … {` and `when … {`. Types: `length angle count text choice(…)
-rows(…)`. Functions: `sin cos tan atan sqrt abs min max round floor first len sum
-any all join number`.
+rows(…)`. Functions: `sin cos tan asin acos atan atan2 sqrt abs min max round floor ceil
+first len sum any all join split number root`; `pi`.
 
 ## Rules
 

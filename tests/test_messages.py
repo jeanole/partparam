@@ -8,7 +8,7 @@ import pytest
 import partparam as pp
 
 # not codes of an error: parts of a message
-PARTS = {"line", "cell", "times_text", "too_long", "digits"}
+PARTS = {"line", "cell", "times_text", "too_long", "digits", "split"}
 
 
 def test_every_code_has_a_message():
@@ -26,6 +26,12 @@ def test_every_code_has_a_message():
     ("let a = round(1, 13)", {},
      "Line 1: cannot compute 'round(1, 13)' (at most 12 digits)"),
     ("let a = b.c", {}, "Line 1: no table 'b'"),
+    ("let a = root(x for x in [3, 1])", {}, "Line 1: a root is "
+     "root(expression for x in [from, to]), of numbers"),
+    ("let a = root(1, 2)", {}, "Line 1: a root is "
+     "root(expression for x in [from, to]), of numbers"),
+    ('let a = split(3, ",")', {}, "Line 1: cannot compute 'split(3, \",\")' "
+     "(split takes a text and the characters to cut at)"),
     ("lets a = 1", {}, "Line 1: 'lets' is not a statement"),
     ("field a: size", {}, "Line 1: 'size' is not a type: length, angle, "
                           "count, text, choice(...) or rows(...)"),

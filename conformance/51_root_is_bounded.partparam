@@ -1,0 +1,5 @@
+// today | {} | error 3
+// every step counts
+each i in 1..200 {
+  let a = root(x * x * x + i * x + 1 for x in [0, 1])
+}

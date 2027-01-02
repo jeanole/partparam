@@ -270,11 +270,13 @@ each i in 1..1000 {
 | Condition | `a if test else b` |
 | Membership | `x in [1, 2]`, `x not in t.Col` |
 | Values | `3`, `0.5`, `"text"`, `[1, 2]`, `true`, `false`, `none` |
-| Angles in degrees | `sin cos tan atan` |
-| Numbers | `sqrt abs min max floor round(x) round(x, digits)` |
+| Angles in degrees | `sin cos tan asin acos atan`, `atan2(y, x)`; `pi` |
+| Numbers | `sqrt abs min max floor ceil round(x) round(x, digits)` |
 | Lists and rows | `x[0]`, `x[-1]`, `x[1:3]`, `len sum any all min max` |
 | A value per row | `max(b.depth for b in bores if b.depth > 5)`, `[b.x for b in bores]` |
 | Text of a list, number in a text | `join(", ", list)`, `number("33")` |
+| Pieces of a text | `split("30/90; 45", ";")` |
+| Where a formula is zero | `root(x * x - 2 for x in [0, 2])`, see [below](#a-list-typed-as-text-and-a-root) |
 | Missing values | `first(a, b, …)` |
 
 There are no functions of your own, and nothing repeats except over rows, a list
@@ -311,6 +313,33 @@ let ok = limit == none or limit > 5           // -> true
 let limit = none
 let ok = limit > 5
 // error: Line 2: cannot compute 'limit > 5' ('>' not supported between instances of 'NoneType' and 'int')
+```
+
+### A list typed as text, and a root
+
+`split` cuts a text at any of the characters it is given; `number` reads a piece.
+
+```partparam
+field bores: text = "30/0/10; 45/90/8" "Bores: height/angle/diameter"
+each b in split(bores, ";") {
+  let w = split(b, "/")
+  check len(w) == 3 : "Bore {b}: three numbers are needed."
+  add holes (z: number(w[0]), angle: number(w[1]), d: number(w[2]))
+}
+let count = len(holes)                        // -> 2
+let highest = max(h.z + h.d / 2 for h in holes) // -> 49
+```
+
+`root` looks for the smallest value at which a formula is zero, where it cannot be
+solved by hand. Here an arc of 100 mm is to rise 20 mm. After `if` stands what has to
+hold there; without a root it is `none`.
+
+```partparam
+let length = 100
+let rise = 20
+let a = root(length * (1 - cos(x)) - rise * pi * x / 180 for x in [1, 90])
+check a != none : "No such arc."
+let angle = round(a, 3)                       // -> 23.235
 ```
 
 ## check and warn

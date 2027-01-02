@@ -1,4 +1,4 @@
-# PartParam: specification (draft 0.2)
+# PartParam: specification (draft 0.4)
 
 PartParam turns a few inputs and some tables into the named values of a part: fields, lookups,
 formulas and rules. It draws nothing and builds nothing.
@@ -206,11 +206,20 @@ columns and numbers of `taps`. The name after `for` holds only there.
 empty; `f[DN: dn].PN` is their column. Brackets on a table always select. A name of the document
 hides an external table of the same name.
 
-**Functions.** `sin cos tan` (degrees), `atan` (gives degrees), `sqrt abs`, `min max` (several
+**Functions.** `sin cos tan` (degrees), `asin acos atan atan2(y, x)` (give degrees), `sqrt abs`, `min max` (several
 arguments or one non-empty list), `first`, `round(x)`, `round(x, n)`. `round` works on the binary
 value, ties to even: `round(2.5)` is 2, `round(3.5)` is 4, `round(2.675, 2)` is 2.67. Nothing else
-rounds implicitly; a format only affects the message. `floor(x)`, `len(list)`, `sum any all` over a
-list, `join(", ", list)` a text of its entries, `number("33")` the number in a text or `none`.
+rounds implicitly; a format only affects the message. `floor(x)`, `ceil(x)`, `len(list)`, `sum any all` over a
+list, `join(", ", list)` a text of its entries, `number("33")` the number in a text or `none`. `split("3/4; 5", "/;")` cuts a
+text at each of the characters given, `["3", "4", "5"]`: without the blanks around a piece and
+without empty pieces; of `none` it is the empty list. `pi` is the number, unless the text has a `pi`
+of its own.
+
+**root(f for x in [a, b] if cond)** is the smallest `x` from `a` to `b` at which the expression `f`
+is zero, `none` without one. `x` runs over 512 equal steps, `a` and `b` included; where `f` is zero
+at a step, or changes its sign between two neighbouring ones, the root is there, halved down to the
+last digit. At both steps `cond` has to hold. Two roots within one step, and one that `f` only
+touches, are not seen. It needs `a <= b`, and every step counts as work (section 8).
 
 ## 6. Statements, order and names
 
@@ -282,7 +291,7 @@ the point.
 
 A text is data from an untrusted author. An interpreter never hands it to an evaluator of its host
 language and reaches no host object by attribute or call (`.` selects columns only). It terminates:
-`each` and `for` go over what is already there, there is no open loop, recursion or user function, and
+`each` and `for` go over what is already there, `root` has a fixed number of steps, there is no open loop, recursion or user function, and
 all work of a resolve is counted against one limit. It is counted, not timed, so a text runs
 everywhere or nowhere. Any malformed text or input is a
 TextError or Refusal, never a crash.
@@ -319,7 +328,6 @@ result's `ignored`. `check` and `warn` take `when` too.
   `join` and a text cell of `add` turn a number into text.
 - Limits: `limit min_wall = 2 in 0.1..20 "Least wall (mm)"`, a value the operator may change, not
   the person filling in the part.
-- Functions `ceil asin acos atan2` and `pi`, as in Partdown.
 
 **9.5 Strict reading.** A parser of its own for section 4 with free spacing; before running, unknown
 names, functions and placeholders are reported in every branch, also those not taken; reserved

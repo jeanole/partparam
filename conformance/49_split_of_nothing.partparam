@@ -1,0 +1,4 @@
+// today | {} | ok {"a": [], "b": []}
+field t: text?
+let a = split(t, ",")
+let b = split(" , ", ",")

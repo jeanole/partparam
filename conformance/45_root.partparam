@@ -1,0 +1,5 @@
+// today | {} | ok {"x": 30, "none_there": null, "second": 210}
+// the smallest one; with a condition only where it holds
+let x = round(root(sin(a) - 0.5 for a in [0, 360]), 9)
+let none_there = root(sin(a) - 2 for a in [0, 360])
+let second = round(root(sin(a) + 0.5 for a in [0, 360] if a > 100), 9)

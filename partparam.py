@@ -33,6 +33,7 @@ MAX_LENGTH = 5000           # of a text, of a list
 MAX_OPTIONS = 500
 MAX_NUMBER = 1e15
 MAX_STEPS = 100_000         # of one expression: nodes and values moved
+ROOT_STEPS = 512            # in which root() looks for a change of sign
 MAX_ROWS = 200              # of a field ``rows(...)``
 MAX_RUNS = 20_000           # statements in all ``each`` together
 MAX_WORK = 600_000          # everything together, see work()
@@ -123,6 +124,8 @@ MESSAGES = {
     "times_text": "text cannot be multiplied",
     "too_long": "too long",
     "digits": "at most 12 digits",
+    "root": "a root is root(expression for x in [from, to]), of numbers",
+    "split": "split takes a text and the characters to cut at",
     # the messages of check and warn
     "placeholder": "'{text}' is not a placeholder: {{name}}, {{name:g}} or "
                    "{{name:.1f}}",
@@ -378,16 +381,35 @@ def _join(separator, values) -> str:
     return out
 
 
+def _split(text, separators) -> list:
+    """The pieces of ``text`` between any of the characters ``separators``,
+    without blanks around them; an empty piece is left out."""
+    if text is None:
+        return []
+    if not isinstance(text, str) or not isinstance(separators, str) \
+            or not separators:
+        raise _Cannot("split")
+    out = [x.strip() for x in
+           re.split("[" + re.escape(separators) + "]", text)]
+    out = [x for x in out if x]
+    if len(out) > MAX_LENGTH:
+        raise _Cannot("too_long")
+    return out
+
+
 # what a text may call; angles in degrees
 FUNCTIONS = {
     "sin": lambda w: math.sin(math.radians(w)),
     "cos": lambda w: math.cos(math.radians(w)),
     "tan": lambda w: math.tan(math.radians(w)),
     "atan": lambda x: math.degrees(math.atan(x)),
+    "asin": lambda x: math.degrees(math.asin(x)),
+    "acos": lambda x: math.degrees(math.acos(x)),
+    "atan2": lambda y, x: math.degrees(math.atan2(y, x)),
     "sqrt": math.sqrt, "abs": abs, "min": min, "max": max, "round": _round,
     "first": lambda *a: next((x for x in a if x is not None), None),
-    "floor": math.floor, "len": len, "any": any, "all": all, "sum": sum,
-    "join": _join,
+    "floor": math.floor, "ceil": math.ceil, "len": len, "any": any, "all": all, "sum": sum,
+    "join": _join, "split": _split,
     # a cell that may also hold words: "33" or "centre"
     "number": _number,
 }
@@ -470,6 +492,63 @@ def evaluate(expression: str, values: dict, table=None):
         values = outside
         return out
 
+    def root(args):
+        """``root(f(x) for x in [a, b] if cond)``: the smallest ``x`` from a
+        to b at which ``f`` is zero, ``none`` without one. Found between two
+        of the :data:`ROOT_STEPS` steps, at both of which ``cond`` holds."""
+        nonlocal values, copies
+        g = args[0].generators[0] if len(args) == 1 and type(
+            args[0]) is ast.GeneratorExp else None
+        if g is None or len(args[0].generators) > 1 \
+                or type(g.target) is not ast.Name or g.is_async:
+            raise TextError(code="root")
+        ends = r(g.iter)
+        if not isinstance(ends, list) or len(ends) != 2 or any(
+                isinstance(x, bool) or not isinstance(x, (int, float))
+                for x in ends) or ends[0] > ends[1]:
+            raise TextError(code="root")
+        outside, (a, b) = values, ends
+
+        def f(x):
+            nonlocal values, copies
+            copies += len(outside)
+            values = {**outside, g.target.id: x}
+            if not all(r(c) for c in g.ifs):
+                return None
+            y = r(args[0].elt)
+            if isinstance(y, bool) or not isinstance(y, (int, float)):
+                raise TextError(code="root")
+            return y
+
+        def zero(x):
+            """``f`` alone: between two steps the condition is not asked."""
+            nonlocal values
+            values = {**outside, g.target.id: x}
+            return r(args[0].elt)
+
+        try:
+            left = None
+            for i in range(ROOT_STEPS + 1):
+                x = a + (b - a) * i / ROOT_STEPS
+                y = f(x)
+                if y == 0:
+                    return float(x)
+                if y is not None and left and (left[1] < 0) != (y < 0):
+                    lo, hi = left[0], x
+                    while lo < (m := (lo + hi) / 2) < hi:
+                        v = zero(m)
+                        if v == 0:
+                            return m
+                        lo, hi = (m, hi) if (v < 0) == (left[1] < 0) \
+                            else (lo, m)
+                    return m
+                left = None if y is None else (x, y)
+                if a == b:
+                    break
+            return None
+        finally:
+            values = outside
+
     def _r(n):
         k = type(n)
         if k is ast.Constant and isinstance(n.value, (int, float, str)):
@@ -478,6 +557,8 @@ def evaluate(expression: str, values: dict, table=None):
             if n.id in _CONSTANTS:
                 return _CONSTANTS[n.id]
             if n.id not in values:
+                if n.id == "pi":        # unless the text has its own
+                    return math.pi
                 raise TextError(code="name", name=n.id)
             return values[n.id]
         if k is ast.Attribute:
@@ -543,6 +624,9 @@ def evaluate(expression: str, values: dict, table=None):
                         t := r(g.iter), Table):
                 return Table(out, t.columns, t.kinds)
             return out
+        if k is ast.Call and isinstance(n.func, ast.Name) \
+                and n.func.id == "root" and not n.keywords:
+            return root(n.args)
         if k is ast.Call and isinstance(n.func, ast.Name) \
                 and n.func.id in FUNCTIONS and not n.keywords:
             return FUNCTIONS[n.func.id](*map(r, n.args))
